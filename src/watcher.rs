@@ -1,12 +1,18 @@
 use crate::{
-    SingleChangeToken,
+    Callback, ChangeToken, Registration, SingleChangeToken, State,
     dispatcher::{DISPATCHER, Signal},
 };
 use notify::{Config, ErrorKind, Event, RecommendedWatcher, RecursiveMode::NonRecursive, Result, Watcher as _};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf, absolute},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{
+            AtomicBool,
+            Ordering::{Acquire, Release},
+        },
+    },
 };
 
 /// The file watcher shared by all file change tokens.
@@ -14,7 +20,7 @@ pub(crate) static WATCHER: FileWatcher = FileWatcher::new();
 
 struct WatchedFile {
     path: PathBuf,
-    token: Weak<SingleChangeToken>,
+    token: Weak<FileSignal>,
 }
 
 struct Active {
@@ -84,7 +90,7 @@ impl FileWatcher {
     /// # Returns
     ///
     /// The corresponding [`FileWatch`] or `None` if the folder containing the file does not exist.
-    pub(crate) fn watch(&'static self, path: &Path, token: &Arc<SingleChangeToken>) -> Result<Option<FileWatch>> {
+    pub(crate) fn watch(&'static self, path: &Path, token: &Arc<FileSignal>) -> Result<Option<FileWatch>> {
         let Some((folder, path)) = resolve(path) else {
             return Ok(None);
         };
@@ -144,6 +150,11 @@ impl FileWatcher {
             .collect();
 
         for file in changed {
+            // callbacks are only weakly referenced so this cannot run arbitrary code, even if it is the last reference
+            if let Some(token) = file.token.upgrade() {
+                token.changed.store(true, Release);
+            }
+
             DISPATCHER.enqueue(file.token);
         }
     }
@@ -153,7 +164,7 @@ impl FileWatcher {
 pub(crate) struct FileWatch {
     owner: &'static FileWatcher,
     folder: PathBuf,
-    token: Weak<SingleChangeToken>,
+    token: Weak<FileSignal>,
 }
 
 impl Drop for FileWatch {
@@ -172,10 +183,36 @@ impl Drop for FileWatch {
     }
 }
 
-impl Signal for SingleChangeToken {
-    #[inline]
+/// Represents the signal for a file change.
+///
+/// # Remarks
+///
+/// The change is reported as soon as it is observed, but the callbacks are invoked later by the [`DISPATCHER`].
+#[derive(Default)]
+pub(crate) struct FileSignal {
+    changed: AtomicBool,
+    canceled: AtomicBool,
+    token: SingleChangeToken,
+}
+
+impl FileSignal {
+    pub(crate) fn changed(&self) -> bool {
+        self.changed.load(Acquire)
+    }
+
+    pub(crate) fn register(&self, callback: Callback, state: State) -> Registration {
+        self.token.register(callback, state)
+    }
+
+    /// Cancels all callbacks that have not started.
+    pub(crate) fn cancel(&self) {
+        self.canceled.store(true, Release);
+    }
+}
+
+impl Signal for FileSignal {
     fn signal(&self) {
-        self.notify()
+        self.token.notify_while(|| !self.canceled.load(Acquire))
     }
 }
 
@@ -206,7 +243,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ChangeToken;
+    use notify::{EventKind, event::ModifyKind};
     use std::{
         fs::{create_dir, remove_dir_all, write},
         thread::sleep,
@@ -233,7 +270,7 @@ mod tests {
         // arrange
         static WATCHER: FileWatcher = FileWatcher::new();
         let dir = tempdir().expect("temp dir");
-        let token = Arc::new(SingleChangeToken::default());
+        let token = Arc::new(FileSignal::default());
         let first = WATCHER.watch(&dir.path().join("1.txt"), &token).unwrap();
         let second = WATCHER.watch(&dir.path().join("2.txt"), &token).unwrap();
         let folders = lock(&WATCHER.active).as_ref().map(|a| a.folders.len());
@@ -256,7 +293,7 @@ mod tests {
         // arrange
         static WATCHER: FileWatcher = FileWatcher::new();
         let dir = tempdir().expect("temp dir");
-        let token = Arc::new(SingleChangeToken::default());
+        let token = Arc::new(FileSignal::default());
 
         // act
         let watch = WATCHER
@@ -274,8 +311,8 @@ mod tests {
         static WATCHER: FileWatcher = FileWatcher::new();
         let dir = tempdir().expect("temp dir");
         let path = dir.path().join("1.txt");
-        let token1 = Arc::new(SingleChangeToken::default());
-        let token2 = Arc::new(SingleChangeToken::default());
+        let token1 = Arc::new(FileSignal::default());
+        let token2 = Arc::new(FileSignal::default());
         let _watch1 = WATCHER.watch(&path, &token1).unwrap();
         let _watch2 = WATCHER.watch(&dir.path().join("2.txt"), &token2).unwrap();
 
@@ -295,8 +332,8 @@ mod tests {
         let sub = dir.path().join("sub");
         let path = dir.path().join("1.txt");
         create_dir(&sub).unwrap();
-        let token1 = Arc::new(SingleChangeToken::default());
-        let token2 = Arc::new(SingleChangeToken::default());
+        let token1 = Arc::new(FileSignal::default());
+        let token2 = Arc::new(FileSignal::default());
         let _watch1 = WATCHER.watch(&path, &token1).unwrap();
         let _watch2 = WATCHER.watch(&sub.join("..").join("1.txt"), &token2).unwrap();
 
@@ -315,8 +352,8 @@ mod tests {
         let folder = dir.path().join("sub");
         let path = folder.join("1.txt");
         create_dir(&folder).unwrap();
-        let old = Arc::new(SingleChangeToken::default());
-        let new = Arc::new(SingleChangeToken::default());
+        let old = Arc::new(FileSignal::default());
+        let new = Arc::new(FileSignal::default());
         let _old = WATCHER.watch(&path, &old).unwrap();
 
         remove_dir_all(&folder).unwrap();
@@ -330,5 +367,22 @@ mod tests {
 
         // assert
         assert!(wait_until(|| new.changed()));
+    }
+
+    #[test]
+    fn watcher_should_report_change_before_callbacks_are_dispatched() {
+        // arrange
+        static WATCHER: FileWatcher = FileWatcher::new();
+        let dir = tempdir().expect("temp dir");
+        let path = dir.path().join("1.txt");
+        let token = Arc::new(FileSignal::default());
+        let _watch = WATCHER.watch(&path, &token).unwrap();
+        let path = lock(&WATCHER.files)[0].path.clone();
+
+        // act
+        WATCHER.on_event(Ok(Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path)));
+
+        // assert
+        assert!(token.changed());
     }
 }

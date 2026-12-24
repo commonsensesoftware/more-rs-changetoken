@@ -65,11 +65,21 @@ impl DefaultChangeToken {
     }
 
     /// Notifies any registered callbacks of a change.
+    #[inline]
     pub fn notify(&self) {
+        self.notify_while(|| true)
+    }
+
+    // the condition is evaluated before each callback
+    pub(crate) fn notify_while(&self, condition: impl Fn() -> bool) {
         let notification = self.notification.read().unwrap().fire(self.once);
 
         if !notification.fired {
             for callback in notification.callbacks {
+                if !condition() {
+                    break;
+                }
+
                 callback(None);
             }
         }

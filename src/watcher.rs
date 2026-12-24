@@ -125,7 +125,8 @@ impl FileWatcher {
         let Some((folder, path)) = resolve(path) else {
             return Ok(None);
         };
-        let targets = follow_links(&path);
+        let file = path.clone();
+        let targets = follow_links(&file);
         let mut guard = lock(&self.active);
         let mut active = match guard.take() {
             Some(active) => active,
@@ -143,7 +144,7 @@ impl FileWatcher {
             folders.push(folder);
 
             // the requested path is still watched if a target cannot be, such as when the link is broken
-            for (folder, path) in targets {
+            for (folder, path) in targets.iter().cloned() {
                 if active.watch(&folder).is_ok() {
                     paths.push(path);
                     folders.push(folder);
@@ -174,6 +175,11 @@ impl FileWatcher {
             token: token.clone(),
         });
 
+        // a link could have been replaced before it was watched, in which case the wrong target is being watched
+        if follow_links(&file) != targets {
+            self.signal(|file| file.token.ptr_eq(&token));
+        }
+
         Ok(Some(FileWatch {
             owner: self,
             folders,
@@ -193,24 +199,26 @@ impl FileWatcher {
             return;
         }
 
-        // a file is removed the first time it changes, which ensures its token is enqueued at most once
-        let changed: Vec<_> = lock(&self.files)
-            .extract_if(.., |file| {
-                if rescan && event.paths.is_empty() {
-                    return true;
-                }
+        self.signal(|file| {
+            if rescan && event.paths.is_empty() {
+                return true;
+            }
 
-                file.paths.iter().any(|path| {
-                    event.paths.iter().any(|p| {
-                        if rescan {
-                            path.starts_with(p)
-                        } else {
-                            is_same_path(p, path)
-                        }
-                    })
+            file.paths.iter().any(|path| {
+                event.paths.iter().any(|p| {
+                    if rescan {
+                        path.starts_with(p)
+                    } else {
+                        is_same_path(p, path)
+                    }
                 })
             })
-            .collect();
+        });
+    }
+
+    fn signal(&self, condition: impl Fn(&WatchedFile) -> bool) {
+        // a file is removed the first time it changes, which ensures its token is enqueued at most once
+        let changed: Vec<_> = lock(&self.files).extract_if(.., |file| condition(file)).collect();
 
         for file in changed {
             // the token must not be upgraded. if that ended up being the last reference, then dropping it could run
@@ -365,6 +373,11 @@ fn follow_links(path: &Path) -> Vec<(PathBuf, PathBuf)> {
             }
             Ok(_) => break,
             Err(_) if rest.as_os_str().is_empty() => {
+                locations.push((folder, current));
+                break;
+            }
+            // the target is available once the missing folder is created
+            Err(_) if !current.exists() => {
                 locations.push((folder, current));
                 break;
             }
@@ -678,6 +691,25 @@ mod tests {
 
             // act
             rename(dir.path().join("..data_tmp"), dir.path().join("..data")).unwrap();
+
+            // assert
+            assert!(wait_until(|| token.changed()));
+        }
+
+        #[test]
+        fn watcher_should_signal_token_when_missing_folder_of_target_is_created() {
+            // arrange
+            static WATCHER: FileWatcher = FileWatcher::new();
+            let dir = tempdir().expect("temp dir");
+            let path = dir.path().join("app.json");
+            let token = Arc::new(FileSignal::default());
+
+            symlink("..data/app.json", &path).unwrap();
+
+            let _watch = WATCHER.watch(&path, &token).unwrap();
+
+            // act
+            create_dir(dir.path().join("..data")).unwrap();
 
             // assert
             assert!(wait_until(|| token.changed()));

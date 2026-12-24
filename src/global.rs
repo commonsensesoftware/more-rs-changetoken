@@ -16,6 +16,11 @@ use std::{
 ///
 /// An opaque [subscription](Subscription). When it is dropped, the producer will no longer be polled and the consumer
 /// will no longer be notified.
+///
+/// # Remarks
+///
+/// If the token changes while the subscription is being set up, the consumer can be invoked on the calling thread before
+/// this function returns. Avoid holding a lock that is also required by the consumer when calling this function.
 #[must_use]
 pub fn on_change<TToken, TProducer, TConsumer, TState>(
     producer: TProducer,

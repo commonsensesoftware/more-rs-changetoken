@@ -10,6 +10,8 @@ The [`tokens::on_change`] function mediates a producer method that returns a [`C
 
 The return value of the function is an opaque struct that implements the [`Subscription`] trait representing the perpetual subscription. [`tokens::on_change`] will continue to signal the consumer with changes and refresh the producer [`ChangeToken`](default.md) until the opaque subscription object has been dropped.
 
+If the [`ChangeToken`](default.md) changes while [`tokens::on_change`] is still being set up, the consumer can be invoked on the calling thread before the function returns. Avoid holding a lock that is also required by the consumer when calling [`tokens::on_change`].
+
 ```rust
 use std::path::PathBuf;
 use tokens::FileChangeToken;

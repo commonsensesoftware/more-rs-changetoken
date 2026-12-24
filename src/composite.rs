@@ -45,6 +45,11 @@ impl Mediator {
 }
 
 /// Represents a composition of one or more [`ChangeToken`](ChangeToken) instances.
+///
+/// # Remarks
+///
+/// [`must_poll`](ChangeToken::must_poll) is only `true` if it is `true` for every token. If only some of the tokens
+/// must be polled, their changes are reported by [`changed`](ChangeToken::changed), but do not invoke any callbacks.
 pub struct CompositeChangeToken {
     inner: SharedChangeToken<SingleChangeToken>,
     mediator: Arc<Mediator>,
@@ -89,11 +94,11 @@ impl ChangeToken for CompositeChangeToken {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{assert_send_and_sync, DefaultChangeToken, NeverChangeToken};
+    use crate::{DefaultChangeToken, NeverChangeToken, assert_send_and_sync};
     use std::iter::empty;
     use std::sync::{
-        atomic::{AtomicU8, Ordering::Relaxed},
         Arc,
+        atomic::{AtomicU8, Ordering::Relaxed},
     };
 
     #[test]
@@ -116,7 +121,7 @@ mod tests {
         let changed = token.changed();
 
         // assert
-        assert_eq!(changed, false);
+        assert!(!changed);
     }
 
     #[test]
@@ -134,7 +139,7 @@ mod tests {
         let changed = token.changed();
 
         // assert
-        assert_eq!(changed, true);
+        assert!(changed);
     }
 
     #[test]
@@ -150,7 +155,7 @@ mod tests {
         let changed = token.changed();
 
         // assert
-        assert_eq!(changed, true);
+        assert!(changed);
     }
 
     #[test]
@@ -164,7 +169,7 @@ mod tests {
         let poll_required = token.must_poll();
 
         // assert
-        assert_eq!(poll_required, true);
+        assert!(poll_required);
     }
 
     #[test]
@@ -178,7 +183,7 @@ mod tests {
         let poll_required = token.must_poll();
 
         // assert
-        assert_eq!(poll_required, false);
+        assert!(!poll_required);
     }
 
     #[test]

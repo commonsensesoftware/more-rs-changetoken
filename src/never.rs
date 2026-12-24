@@ -37,7 +37,7 @@ mod tests {
     #[test]
     fn never_change_token_should_send_and_sync() {
         // arrange
-        let token = NeverChangeToken::default();
+        let token = NeverChangeToken;
 
         // act
 

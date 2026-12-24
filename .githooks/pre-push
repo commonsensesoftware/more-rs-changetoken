@@ -1,0 +1,5 @@
+#!/bin/sh
+# .githooks/pre-push
+set -e
+
+cargo clippy --workspace --all-targets --features notify -- -D warnings

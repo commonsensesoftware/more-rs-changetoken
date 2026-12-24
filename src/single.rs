@@ -19,6 +19,11 @@ impl SingleChangeToken {
     pub fn notify(&self) {
         self.0.notify()
     }
+
+    #[cfg(feature = "fs")]
+    pub(crate) fn notify_while(&self, condition: impl Fn() -> bool) {
+        self.0.notify_while(condition)
+    }
 }
 
 impl Default for SingleChangeToken {
@@ -45,8 +50,8 @@ mod tests {
     use super::*;
     use crate::assert_send_and_sync;
     use std::sync::{
-        atomic::{AtomicU8, Ordering::Relaxed},
         Arc,
+        atomic::{AtomicU8, Ordering::Relaxed},
     };
 
     #[test]
@@ -69,7 +74,7 @@ mod tests {
         let changed = token.changed();
 
         // assert
-        assert_eq!(changed, false);
+        assert!(!changed);
     }
 
     #[test]
@@ -81,7 +86,7 @@ mod tests {
         token.notify();
 
         // assert
-        assert_eq!(token.changed(), true);
+        assert!(token.changed());
     }
 
     #[test]

@@ -28,6 +28,9 @@ jobs:
           curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain nightly
           source "$HOME/.cargo/env"
 
+      - name: Cargo Format
+        run: cargo fmt --all --check
+
       # REF: https://crates.io/crates/cargo2junit
 
       - name: Install Cargo-to-JUnit
@@ -35,6 +38,9 @@ jobs:
 
       - name: Cargo Build
         run: cargo build
+
+      - name: Cargo Clippy
+        run: cargo clippy --workspace --all-targets --features notify -- -D warnings
 
       - name: Cargo Test
         run: cargo test --all-features -- -Z unstable-options --format json --report-time | cargo2junit > target/debug/results.xml
@@ -47,3 +53,47 @@ jobs:
         with:
           files: |
             target/debug/*.xml
+
+  # file change tokens rely on a different implementation for each operating system
+  platform:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy
+
+      - name: Cargo Clippy
+        run: cargo +stable clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Cargo Test
+        run: cargo +stable test --all-features
+
+  # this must match rust-version in Cargo.toml
+  msrv:
+    name: Minimum Rust Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: rustup toolchain install 1.91 --profile minimal
+
+      - name: Cargo Check
+        run: cargo +1.91 check
+
+      - name: Cargo Test
+        run: cargo +1.91 test --all-features

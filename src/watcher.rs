@@ -13,7 +13,16 @@ use std::{
             Ordering::{Acquire, Release},
         },
     },
+    thread::sleep,
+    time::Duration,
 };
+
+const RESUME_DELAYS: [Duration; 4] = [
+    Duration::from_millis(10),
+    Duration::from_millis(50),
+    Duration::from_millis(250),
+    Duration::from_millis(1000),
+];
 
 /// The file watcher shared by all file change tokens.
 pub(crate) static WATCHER: FileWatcher = FileWatcher::new();
@@ -107,6 +116,8 @@ impl FileWatcher {
     ///
     /// The corresponding [`FileWatch`] or `None` if the folder containing the file does not exist.
     pub(crate) fn watch(&'static self, path: &Path, token: &Arc<FileSignal>) -> Result<Option<FileWatch>> {
+        DISPATCHER.resume();
+
         let Some((folder, path)) = resolve(path) else {
             return Ok(None);
         };
@@ -179,6 +190,16 @@ impl FileWatcher {
             }
 
             DISPATCHER.enqueue(file.token);
+        }
+
+        // the files are no longer watched so nothing else is guaranteed to start the dispatcher if it failed to. this is
+        // limited because adding and removing files waits for this thread. creating another token also tries again
+        for delay in RESUME_DELAYS {
+            if DISPATCHER.resume() {
+                break;
+            }
+
+            sleep(delay);
         }
     }
 }
@@ -285,8 +306,7 @@ mod tests {
     };
     use std::{
         fs::{create_dir, remove_dir_all, rename, write},
-        thread::sleep,
-        time::{Duration, Instant},
+        time::Instant,
     };
     use tempfile::tempdir;
 

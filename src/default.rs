@@ -139,7 +139,7 @@ mod tests {
         let changed = token.changed();
 
         // assert
-        assert_eq!(changed, false);
+        assert!(!changed);
     }
 
     #[test]

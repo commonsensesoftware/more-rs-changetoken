@@ -8,6 +8,12 @@ The [`FileChangeToken`] is a special type of [`ChangeToken`](default.md), which 
 
 >**Important**: [`FileChangeToken`] callbacks are always invoked on another thread; otherwise, the caller would be blocked waiting for a change.
 
+All [`FileChangeToken`] instances share a single file watcher thread and a single thread that invokes callbacks. The file watcher only runs while there is at least one [`FileChangeToken`] and the callback thread only runs while there are callbacks to invoke. This has a few implications:
+
+- A callback that takes a long time to complete can delay the callbacks of other tokens. If a callback is blocked for more than a second while others are waiting, an additional thread is used so that callbacks which wait on each other do not deadlock.
+- Dropping a [`FileChangeToken`] cancels a callback that has not started, but does not wait for a callback that is already running to complete.
+- A token can be safely created or dropped inside of a callback.
+
 ```rust
 use std::fs::File;
 use std::io::Write;

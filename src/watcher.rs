@@ -1,0 +1,334 @@
+use crate::{
+    SingleChangeToken,
+    dispatcher::{DISPATCHER, Signal},
+};
+use notify::{Config, ErrorKind, Event, RecommendedWatcher, RecursiveMode::NonRecursive, Result, Watcher as _};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf, absolute},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+};
+
+/// The file watcher shared by all file change tokens.
+pub(crate) static WATCHER: FileWatcher = FileWatcher::new();
+
+struct WatchedFile {
+    path: PathBuf,
+    token: Weak<SingleChangeToken>,
+}
+
+struct Active {
+    watcher: RecommendedWatcher,
+    folders: HashMap<PathBuf, usize>,
+}
+
+impl Active {
+    fn watch(&mut self, folder: &Path) -> Result<()> {
+        // the folder is watched again, even if it already is, because the operating system ends a watch when the folder
+        // is deleted or replaced. this has no effect on a healthy watch, except on Windows where it discards changes
+        // which haven't been reported to the other tokens in the same folder
+        let watched = cfg!(windows)
+            && self.folders.contains_key(folder)
+            && self.watcher.watched_paths()?.iter().any(|w| w.path == folder);
+
+        if !watched {
+            self.watcher.watch(folder, NonRecursive)?;
+        }
+
+        *self.folders.entry(folder.to_path_buf()).or_default() += 1;
+        Ok(())
+    }
+
+    fn unwatch(&mut self, folder: &Path) {
+        if let Some(count) = self.folders.get_mut(folder) {
+            *count -= 1;
+
+            if *count == 0 {
+                self.folders.remove(folder);
+
+                // this only fails if the folder no longer exists, in which case, there is nothing left to stop
+                let _ = self.watcher.unwatch(folder);
+            }
+        }
+    }
+}
+
+/// Represents a file watcher that supports any number of files using a single thread.
+///
+/// # Remarks
+///
+/// The underlying watcher, including its thread, only exists while at least one file is being watched.
+///
+/// Adding or removing a folder blocks until it is acknowledged by the watcher thread. This means `active` can be locked
+/// while waiting on the watcher thread; therefore, the watcher thread must never lock `active` or invoke callbacks.
+pub(crate) struct FileWatcher {
+    active: Mutex<Option<Active>>,
+    files: Mutex<Vec<WatchedFile>>,
+}
+
+impl FileWatcher {
+    pub(crate) const fn new() -> Self {
+        Self {
+            active: Mutex::new(None),
+            files: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Signals the specified token the first time a file changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The path of the file to watch
+    /// * `token` - The token to signal
+    ///
+    /// # Returns
+    ///
+    /// The corresponding [`FileWatch`] or `None` if the folder containing the file does not exist.
+    pub(crate) fn watch(&'static self, path: &Path, token: &Arc<SingleChangeToken>) -> Result<Option<FileWatch>> {
+        let Some((folder, path)) = resolve(path) else {
+            return Ok(None);
+        };
+        let mut guard = lock(&self.active);
+        let mut active = match guard.take() {
+            Some(active) => active,
+            None => Active {
+                watcher: RecommendedWatcher::new(move |event| self.on_event(event), Config::default())?,
+                folders: HashMap::new(),
+            },
+        };
+        let result = active.watch(&folder);
+
+        if !active.folders.is_empty() {
+            *guard = Some(active);
+        }
+
+        drop(guard);
+
+        match result {
+            Ok(_) => {}
+            Err(error) if matches!(error.kind, ErrorKind::PathNotFound) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+
+        let token = Arc::downgrade(token);
+
+        // the file is added after the watcher thread has responded so that the remaining events of a change that is
+        // already being processed are not mistaken for a new change
+        lock(&self.files).push(WatchedFile {
+            path,
+            token: token.clone(),
+        });
+
+        Ok(Some(FileWatch {
+            owner: self,
+            folder,
+            token,
+        }))
+    }
+
+    fn on_event(&self, event: Result<Event>) {
+        let Ok(event) = event else {
+            return;
+        };
+
+        if !(event.kind.is_modify() || event.kind.is_create() || event.kind.is_remove()) {
+            return;
+        }
+
+        // a file is removed the first time it changes, which ensures its token is enqueued at most once
+        let changed: Vec<_> = lock(&self.files)
+            .extract_if(.., |file| {
+                let path = file.path.as_os_str();
+                event.paths.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(path))
+            })
+            .collect();
+
+        for file in changed {
+            DISPATCHER.enqueue(file.token);
+        }
+    }
+}
+
+/// Represents a file being watched, which stops when dropped.
+pub(crate) struct FileWatch {
+    owner: &'static FileWatcher,
+    folder: PathBuf,
+    token: Weak<SingleChangeToken>,
+}
+
+impl Drop for FileWatch {
+    fn drop(&mut self) {
+        lock(&self.owner.files).retain(|file| !file.token.ptr_eq(&self.token));
+
+        let mut guard = lock(&self.owner.active);
+
+        if let Some(active) = guard.as_mut() {
+            active.unwatch(&self.folder);
+
+            if active.folders.is_empty() {
+                *guard = None;
+            }
+        }
+    }
+}
+
+impl Signal for SingleChangeToken {
+    #[inline]
+    fn signal(&self) {
+        self.notify()
+    }
+}
+
+// different paths to the same folder, such as relative paths or symbolic links, are a single watch to the operating
+// system, but events are only reported for one of them. a canonical path ensures every token uses the same one
+fn resolve(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let name = path.file_name()?;
+    let folder = match path.parent()? {
+        folder if folder.as_os_str().is_empty() => Path::new("."),
+        folder => folder,
+    };
+
+    if !folder.exists() {
+        return None;
+    }
+
+    // some file systems, such as a Windows RAM disk, do not support canonical paths
+    let folder = folder.canonicalize().or_else(|_| absolute(folder)).ok()?;
+    let path = folder.join(name);
+
+    Some((folder, path))
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ChangeToken;
+    use std::{
+        fs::{create_dir, remove_dir_all, write},
+        thread::sleep,
+        time::{Duration, Instant},
+    };
+    use tempfile::tempdir;
+
+    fn wait_until(condition: impl Fn() -> bool) -> bool {
+        let start = Instant::now();
+
+        while start.elapsed() < Duration::from_secs(5) {
+            if condition() {
+                return true;
+            }
+
+            sleep(Duration::from_millis(5));
+        }
+
+        false
+    }
+
+    #[test]
+    fn watcher_should_be_shared_and_stop_after_last_file() {
+        // arrange
+        static WATCHER: FileWatcher = FileWatcher::new();
+        let dir = tempdir().expect("temp dir");
+        let token = Arc::new(SingleChangeToken::default());
+        let first = WATCHER.watch(&dir.path().join("1.txt"), &token).unwrap();
+        let second = WATCHER.watch(&dir.path().join("2.txt"), &token).unwrap();
+        let folders = lock(&WATCHER.active).as_ref().map(|a| a.folders.len());
+
+        // act
+        drop(first);
+        let after_first = lock(&WATCHER.active).is_some();
+        drop(second);
+        let after_second = lock(&WATCHER.active).is_some();
+
+        // assert
+        assert_eq!(folders, Some(1));
+        assert!(after_first);
+        assert!(!after_second);
+        assert!(lock(&WATCHER.files).is_empty());
+    }
+
+    #[test]
+    fn watcher_should_not_start_when_folder_does_not_exist() {
+        // arrange
+        static WATCHER: FileWatcher = FileWatcher::new();
+        let dir = tempdir().expect("temp dir");
+        let token = Arc::new(SingleChangeToken::default());
+
+        // act
+        let watch = WATCHER
+            .watch(&dir.path().join("missing").join("1.txt"), &token)
+            .unwrap();
+
+        // assert
+        assert!(watch.is_none());
+        assert!(lock(&WATCHER.active).is_none());
+    }
+
+    #[test]
+    fn watcher_should_only_signal_changed_file() {
+        // arrange
+        static WATCHER: FileWatcher = FileWatcher::new();
+        let dir = tempdir().expect("temp dir");
+        let path = dir.path().join("1.txt");
+        let token1 = Arc::new(SingleChangeToken::default());
+        let token2 = Arc::new(SingleChangeToken::default());
+        let _watch1 = WATCHER.watch(&path, &token1).unwrap();
+        let _watch2 = WATCHER.watch(&dir.path().join("2.txt"), &token2).unwrap();
+
+        // act
+        write(&path, "updated").unwrap();
+
+        // assert
+        assert!(wait_until(|| token1.changed()));
+        assert!(!token2.changed());
+    }
+
+    #[test]
+    fn watcher_should_signal_all_tokens_for_different_paths_to_the_same_file() {
+        // arrange
+        static WATCHER: FileWatcher = FileWatcher::new();
+        let dir = tempdir().expect("temp dir");
+        let sub = dir.path().join("sub");
+        let path = dir.path().join("1.txt");
+        create_dir(&sub).unwrap();
+        let token1 = Arc::new(SingleChangeToken::default());
+        let token2 = Arc::new(SingleChangeToken::default());
+        let _watch1 = WATCHER.watch(&path, &token1).unwrap();
+        let _watch2 = WATCHER.watch(&sub.join("..").join("1.txt"), &token2).unwrap();
+
+        // act
+        write(&path, "updated").unwrap();
+
+        // assert
+        assert!(wait_until(|| token1.changed() && token2.changed()));
+    }
+
+    #[test]
+    fn watcher_should_signal_token_after_folder_is_recreated() {
+        // arrange
+        static WATCHER: FileWatcher = FileWatcher::new();
+        let dir = tempdir().expect("temp dir");
+        let folder = dir.path().join("sub");
+        let path = folder.join("1.txt");
+        create_dir(&folder).unwrap();
+        let old = Arc::new(SingleChangeToken::default());
+        let new = Arc::new(SingleChangeToken::default());
+        let _old = WATCHER.watch(&path, &old).unwrap();
+
+        remove_dir_all(&folder).unwrap();
+        assert!(wait_until(|| create_dir(&folder).is_ok()));
+        sleep(Duration::from_millis(100));
+
+        let _new = WATCHER.watch(&path, &new).unwrap();
+
+        // act
+        write(&path, "updated").unwrap();
+
+        // assert
+        assert!(wait_until(|| new.changed()));
+    }
+}

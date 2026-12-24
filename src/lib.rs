@@ -18,7 +18,13 @@ pub use single::*;
 pub use token::*;
 
 #[cfg(feature = "fs")]
+mod dispatcher;
+
+#[cfg(feature = "fs")]
 mod file;
+
+#[cfg(feature = "fs")]
+mod watcher;
 
 #[cfg(feature = "fs")]
 #[cfg_attr(docsrs, doc(cfg(feature = "fs")))]

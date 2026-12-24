@@ -32,6 +32,7 @@ pub(crate) static WATCHER: FileWatcher = FileWatcher::new();
 
 struct WatchedFile {
     paths: Vec<PathBuf>,
+    changed: Arc<AtomicBool>,
     token: Weak<FileSignal>,
 }
 
@@ -162,12 +163,14 @@ impl FileWatcher {
             Err(error) => return Err(error),
         }
 
+        let changed = token.changed.clone();
         let token = Arc::downgrade(token);
 
         // the file is added after the watcher thread has responded so that the remaining events of a change that is
         // already being processed are not mistaken for a new change
         lock(&self.files).push(WatchedFile {
             paths,
+            changed,
             token: token.clone(),
         });
 
@@ -210,11 +213,9 @@ impl FileWatcher {
             .collect();
 
         for file in changed {
-            // callbacks are only weakly referenced so this cannot run arbitrary code, even if it is the last reference
-            if let Some(token) = file.token.upgrade() {
-                token.changed.store(true, Release);
-            }
-
+            // the token must not be upgraded. if that ended up being the last reference, then dropping it could run
+            // arbitrary code on this thread
+            file.changed.store(true, Release);
             DISPATCHER.enqueue(file.token);
         }
 
@@ -262,7 +263,7 @@ impl Drop for FileWatch {
 /// The change is reported as soon as it is observed, but the callbacks are invoked later by the [`DISPATCHER`].
 #[derive(Default)]
 pub(crate) struct FileSignal {
-    changed: AtomicBool,
+    changed: Arc<AtomicBool>,
     canceled: AtomicBool,
     token: SingleChangeToken,
 }

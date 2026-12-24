@@ -22,10 +22,14 @@ rustdoc-args = ["--cfg", "docsrs"]
 name = "tokens"
 
 [features]
-fs = ["notify"]
+fs = ["notify", "dep:winapi-util"]
 
 [dependencies]
 notify = { version = "9.0.1", optional = true }
+
+# this is already a transitive dependency of notify
+[target.'cfg(windows)'.dependencies]
+winapi-util = { version = "0.1", optional = true }
 
 [dev-dependencies]
 more-changetoken = { path = ".", features = ["fs"] }

@@ -137,13 +137,20 @@ impl FileWatcher {
             return;
         };
 
-        if !(event.kind.is_modify() || event.kind.is_create() || event.kind.is_remove()) {
+        // the operating system discarded events, which means that any file could have changed
+        let rescan = event.need_rescan();
+
+        if !(rescan || event.kind.is_modify() || event.kind.is_create() || event.kind.is_remove()) {
             return;
         }
 
         // a file is removed the first time it changes, which ensures its token is enqueued at most once
         let changed: Vec<_> = lock(&self.files)
             .extract_if(.., |file| {
+                if rescan {
+                    return event.paths.is_empty() || event.paths.iter().any(|p| file.path.starts_with(p));
+                }
+
                 let path = file.path.as_os_str();
                 event.paths.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(path))
             })
@@ -243,7 +250,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use notify::{EventKind, event::ModifyKind};
+    use notify::{
+        EventKind,
+        event::{Flag, ModifyKind},
+    };
     use std::{
         fs::{create_dir, remove_dir_all, write},
         thread::sleep,
@@ -384,5 +394,43 @@ mod tests {
 
         // assert
         assert!(token.changed());
+    }
+
+    #[test]
+    fn watcher_should_signal_all_files_when_events_are_discarded() {
+        // arrange
+        static WATCHER: FileWatcher = FileWatcher::new();
+        let dir = tempdir().expect("temp dir");
+        let token1 = Arc::new(FileSignal::default());
+        let token2 = Arc::new(FileSignal::default());
+        let _watch1 = WATCHER.watch(&dir.path().join("1.txt"), &token1).unwrap();
+        let _watch2 = WATCHER.watch(&dir.path().join("2.txt"), &token2).unwrap();
+
+        // act
+        WATCHER.on_event(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)));
+
+        // assert
+        assert!(token1.changed());
+        assert!(token2.changed());
+    }
+
+    #[test]
+    fn watcher_should_only_signal_files_in_folder_when_its_events_are_discarded() {
+        // arrange
+        static WATCHER: FileWatcher = FileWatcher::new();
+        let dir1 = tempdir().expect("temp dir");
+        let dir2 = tempdir().expect("temp dir");
+        let token1 = Arc::new(FileSignal::default());
+        let token2 = Arc::new(FileSignal::default());
+        let _watch1 = WATCHER.watch(&dir1.path().join("1.txt"), &token1).unwrap();
+        let _watch2 = WATCHER.watch(&dir2.path().join("2.txt"), &token2).unwrap();
+        let folder = lock(&WATCHER.files)[0].path.parent().unwrap().to_path_buf();
+
+        // act
+        WATCHER.on_event(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan).add_path(folder)));
+
+        // assert
+        assert!(token1.changed());
+        assert!(!token2.changed());
     }
 }

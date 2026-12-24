@@ -13,6 +13,7 @@ All [`FileChangeToken`] instances share a single file watcher thread and a singl
 - A callback that takes a long time to complete can delay the callbacks of other tokens. [`changed`] is not affected and is updated as soon as a change is observed. If a callback is blocked for more than a second while others are waiting, an additional thread is used so that callbacks which wait on each other do not deadlock.
 - Dropping a [`FileChangeToken`] cancels a callback that has not started, but does not wait for a callback that is already running to complete.
 - A token can be safely created or dropped inside of a callback.
+- The operating system can discard changes if there are too many at once. All affected tokens are notified when that happens because there is no way to know which files changed.
 
 ```rust
 use std::fs::File;

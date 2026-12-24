@@ -178,8 +178,7 @@ impl FileWatcher {
                     return event.paths.is_empty() || event.paths.iter().any(|p| file.path.starts_with(p));
                 }
 
-                let path = file.path.as_os_str();
-                event.paths.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(path))
+                event.paths.iter().any(|p| is_same_path(p, &file.path))
             })
             .collect();
 
@@ -278,6 +277,15 @@ fn resolve(path: &Path) -> Option<(PathBuf, PathBuf)> {
     let path = folder.join(name);
 
     Some((folder, path))
+}
+
+// whether names are case-sensitive depends on the file system, but this matches the default for each platform
+fn is_same_path(path: &Path, other: &Path) -> bool {
+    if cfg!(any(windows, target_vendor = "apple")) {
+        path.as_os_str().eq_ignore_ascii_case(other.as_os_str())
+    } else {
+        path == other
+    }
 }
 
 #[cfg(windows)]
@@ -505,5 +513,18 @@ mod tests {
 
         // assert
         assert!(wait_until(|| new.changed()));
+    }
+
+    #[test]
+    fn is_same_path_should_match_case_sensitivity_of_platform() {
+        // arrange
+        let path = Path::new("folder/Config.json");
+        let other = Path::new("folder/config.json");
+
+        // act
+        let same = is_same_path(path, other);
+
+        // assert
+        assert_eq!(same, cfg!(any(windows, target_vendor = "apple")));
     }
 }

@@ -1,9 +1,9 @@
 use crate::{Callback, ChangeToken, Registration, SingleChangeToken, State};
 use notify::{Config, RecommendedWatcher, RecursiveMode::NonRecursive, Watcher};
 use std::path::Path;
-use std::sync::mpsc::channel;
 use std::sync::Arc;
-use std::thread::{spawn, JoinHandle};
+use std::sync::mpsc::channel;
+use std::thread::{JoinHandle, spawn};
 
 /// Represents a [`ChangeToken`](ChangeToken) for a file.
 ///
@@ -45,10 +45,8 @@ impl FileChangeToken {
             }
         });
 
-        if let Some(folder) = file.parent() {
-            if folder.exists() {
-                watcher.watch(folder, NonRecursive).unwrap();
-            }
+        if let Some(folder) = file.parent() && folder.exists() {
+            watcher.watch(folder, NonRecursive).unwrap();
         }
 
         Self {
@@ -84,14 +82,14 @@ impl Drop for FileChangeToken {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assert_send_and_sync;
     use std::sync::{
-        atomic::{AtomicBool, Ordering::Relaxed},
         Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
     };
     use std::time::{Duration, Instant};
     use std::{fs::File, io::Write, thread::sleep};
-    use tempfile::{tempdir, NamedTempFile, TempPath};
-        use crate::assert_send_and_sync;
+    use tempfile::{NamedTempFile, TempPath, tempdir};
 
     #[test]
     fn file_change_token_should_send_and_sync() {
@@ -210,9 +208,9 @@ mod tests {
         // act
         drop(registration);
         drop(token);
-        
+
         let mut file = NamedTempFile::from_parts(File::create(&path).expect("valid path"), path);
-        
+
         file.write_all("updated".as_bytes()).unwrap();
         sleep(Duration::from_millis(250));
 

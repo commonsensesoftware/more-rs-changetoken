@@ -45,8 +45,8 @@ mod tests {
     use super::*;
     use crate::assert_send_and_sync;
     use std::sync::{
-        atomic::{AtomicU8, Ordering::Relaxed},
         Arc,
+        atomic::{AtomicU8, Ordering::Relaxed},
     };
 
     #[test]

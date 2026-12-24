@@ -89,11 +89,11 @@ impl ChangeToken for CompositeChangeToken {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{assert_send_and_sync, DefaultChangeToken, NeverChangeToken};
+    use crate::{DefaultChangeToken, NeverChangeToken, assert_send_and_sync};
     use std::iter::empty;
     use std::sync::{
-        atomic::{AtomicU8, Ordering::Relaxed},
         Arc,
+        atomic::{AtomicU8, Ordering::Relaxed},
     };
 
     #[test]

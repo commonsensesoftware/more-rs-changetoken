@@ -28,6 +28,9 @@ jobs:
           curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain nightly
           source "$HOME/.cargo/env"
 
+      - name: Cargo Format
+        run: cargo fmt --all --check
+
       # REF: https://crates.io/crates/cargo2junit
 
       - name: Install Cargo-to-JUnit
@@ -35,6 +38,9 @@ jobs:
 
       - name: Cargo Build
         run: cargo build
+
+      - name: Cargo Clippy
+        run: cargo clippy --workspace --all-targets --features notify -- -D warnings
 
       - name: Cargo Test
         run: cargo test --all-features -- -Z unstable-options --format json --report-time | cargo2junit > target/debug/results.xml

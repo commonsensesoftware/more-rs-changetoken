@@ -42,6 +42,8 @@ pub(crate) struct Dispatcher {
     state: Mutex<State>,
     drained: Condvar,
     stall_timeout: Duration,
+    #[cfg(test)]
+    spawn_failures: std::sync::atomic::AtomicUsize,
 }
 
 impl Dispatcher {
@@ -60,6 +62,8 @@ impl Dispatcher {
             }),
             drained: Condvar::new(),
             stall_timeout,
+            #[cfg(test)]
+            spawn_failures: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -75,7 +79,22 @@ impl Dispatcher {
         self.ensure_threads(&mut state);
     }
 
-    // if a thread cannot be started, the signals remain queued and starting a thread is retried by the next signal
+    /// Attempts to start a thread if there are pending signals without one, which happens when a thread fails to start.
+    ///
+    /// # Returns
+    ///
+    /// True if all pending signals will be delivered; otherwise, false.
+    pub(crate) fn resume(&'static self) -> bool {
+        let mut state = self.lock();
+
+        if state.workers == 0 {
+            self.ensure_threads(&mut state);
+        }
+
+        state.pending.is_empty() || state.workers > 0
+    }
+
+    // if a thread cannot be started, the signals remain queued until the next signal or resume
     fn ensure_threads(&'static self, state: &mut State) {
         if state.pending.is_empty() {
             return;
@@ -89,6 +108,16 @@ impl Dispatcher {
     }
 
     fn spawn(&'static self, run: fn(&'static Self)) -> io::Result<()> {
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+
+            if self.spawn_failures.load(Relaxed) > 0 {
+                self.spawn_failures.fetch_sub(1, Relaxed);
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+        }
+
         Builder::new()
             .name("change-token-dispatcher".into())
             .spawn(move || run(self))
@@ -362,6 +391,25 @@ mod tests {
         DISPATCHER.enqueue(Arc::downgrade(&outer));
 
         // assert
+        assert_eq!(receiver.recv_timeout(TIMEOUT), Ok(1));
+        assert!(is_shut_down(&DISPATCHER));
+    }
+
+    #[test]
+    fn dispatcher_should_deliver_pending_signals_when_resumed_after_thread_fails_to_start() {
+        // arrange
+        static DISPATCHER: Dispatcher = Dispatcher::new(NEVER_STALLED);
+        let (sender, receiver) = channel();
+        let target = action(move || sender.send(1).unwrap());
+
+        DISPATCHER.spawn_failures.store(2, std::sync::atomic::Ordering::Relaxed);
+        DISPATCHER.enqueue(Arc::downgrade(&target));
+
+        // act
+        let resumed = [DISPATCHER.resume(), DISPATCHER.resume()];
+
+        // assert
+        assert_eq!(resumed, [false, true]);
         assert_eq!(receiver.recv_timeout(TIMEOUT), Ok(1));
         assert!(is_shut_down(&DISPATCHER));
     }

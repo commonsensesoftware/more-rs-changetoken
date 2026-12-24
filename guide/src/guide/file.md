@@ -15,6 +15,7 @@ All [`FileChangeToken`] instances share a single file watcher thread and a singl
 - [`changed`] can be `true` before the callbacks are invoked. As with any other registration, dropping it cancels its callback if it has not started.
 - A token can be safely created or dropped inside of a callback.
 - The operating system can discard changes if there are too many at once. All affected tokens are notified when that happens because there is no way to know which files changed.
+- Renaming or removing the folder that contains the file also notifies the token if the operating system reports it, which Windows might not do for a rename.
 
 If the file is a symbolic link, changes to the link and the file it refers to are both observed. This includes replacing a link in the middle of a relative target, which is how Kubernetes updates mounted files. Links to the folder containing the specified path, or to the folders of an absolute target, are only resolved when the [`FileChangeToken`] is created.
 

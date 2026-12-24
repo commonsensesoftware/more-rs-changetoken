@@ -2,7 +2,10 @@ use crate::{
     Callback, ChangeToken, Registration, SingleChangeToken, State,
     dispatcher::{DISPATCHER, Signal},
 };
-use notify::{Config, ErrorKind, Event, RecommendedWatcher, RecursiveMode::NonRecursive, Result, Watcher as _};
+use notify::{
+    Config, ErrorKind, Event, EventKind, RecommendedWatcher, RecursiveMode::NonRecursive, Result, Watcher as _,
+    event::ModifyKind,
+};
 use std::{
     collections::HashMap,
     path::{Component, Path, PathBuf, absolute},
@@ -195,32 +198,35 @@ impl FileWatcher {
     }
 
     fn on_event(&self, event: Result<Event>) {
-        let Ok(event) = event else {
-            return;
+        let event = match event {
+            Ok(event) => event,
+            // the operating system might no longer be watching so any of the files could have changed
+            Err(error) => return self.signal_all(&error.paths),
         };
 
         // the operating system discarded events, which means that any file could have changed
-        let rescan = event.need_rescan();
-
-        if !(rescan || event.kind.is_modify() || event.kind.is_create() || event.kind.is_remove()) {
-            return;
+        if event.need_rescan() {
+            return self.signal_all(&event.paths);
         }
 
-        self.signal(|file| {
-            if rescan && event.paths.is_empty() {
-                return true;
-            }
+        // the watch does not continue at the same path if the folder is removed or renamed
+        let moved = event.kind.is_remove() || matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
 
-            file.paths.iter().any(|path| {
-                event.paths.iter().any(|p| {
-                    if rescan {
-                        path.starts_with(p)
-                    } else {
-                        is_same_path(p, path)
-                    }
+        if moved || event.kind.is_modify() || event.kind.is_create() {
+            self.signal(|file| {
+                file.paths.iter().any(|path| {
+                    event.paths.iter().any(|changed| {
+                        is_same_path(changed, path)
+                            || (moved && path.parent().is_some_and(|folder| is_same_path(changed, folder)))
+                    })
                 })
-            })
-        });
+            });
+        }
+    }
+
+    // signals all files in the specified paths or all files if there are not any paths
+    fn signal_all(&self, paths: &[PathBuf]) {
+        self.signal(|file| paths.is_empty() || file.paths.iter().any(|path| paths.iter().any(|p| path.starts_with(p))));
     }
 
     fn signal(&self, condition: impl Fn(&WatchedFile) -> bool) {
@@ -442,8 +448,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use notify::{
-        EventKind,
-        event::{Flag, ModifyKind},
+        Error,
+        event::{Flag, RenameMode},
     };
     use std::{
         fs::{create_dir, remove_dir_all, rename, write},
@@ -778,5 +784,65 @@ mod tests {
 
         // assert
         assert_eq!(same, [true, false, true, true]);
+    }
+
+    #[test]
+    fn watcher_should_signal_files_in_folder_when_watching_fails() {
+        // arrange
+        static WATCHER: FileWatcher = FileWatcher::new();
+        let dir1 = tempdir().expect("temp dir");
+        let dir2 = tempdir().expect("temp dir");
+        let token1 = Arc::new(FileSignal::default());
+        let token2 = Arc::new(FileSignal::default());
+        let _watch1 = WATCHER.watch(&dir1.path().join("1.txt"), &token1).unwrap();
+        let _watch2 = WATCHER.watch(&dir2.path().join("2.txt"), &token2).unwrap();
+        let folder = lock(&WATCHER.files)[0].paths[0].parent().unwrap().to_path_buf();
+
+        // act
+        WATCHER.on_event(Err(Error::generic("test").add_path(folder)));
+
+        // assert
+        assert!(token1.changed());
+        assert!(!token2.changed());
+    }
+
+    #[test]
+    fn watcher_should_signal_files_when_folder_is_renamed_but_not_otherwise_modified() {
+        // arrange
+        static WATCHER: FileWatcher = FileWatcher::new();
+        let dir = tempdir().expect("temp dir");
+        let token = Arc::new(FileSignal::default());
+        let _watch = WATCHER.watch(&dir.path().join("1.txt"), &token).unwrap();
+        let folder = lock(&WATCHER.files)[0].paths[0].parent().unwrap().to_path_buf();
+        let modified = Event::new(EventKind::Modify(ModifyKind::Any)).add_path(folder.clone());
+        let renamed = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::From))).add_path(folder);
+
+        // act
+        WATCHER.on_event(Ok(modified));
+        let after_modified = token.changed();
+        WATCHER.on_event(Ok(renamed));
+        let after_renamed = token.changed();
+
+        // assert
+        assert!(!after_modified);
+        assert!(after_renamed);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn watcher_should_signal_token_when_folder_is_renamed() {
+        // arrange
+        static WATCHER: FileWatcher = FileWatcher::new();
+        let dir = tempdir().expect("temp dir");
+        let folder = dir.path().join("sub");
+        create_dir(&folder).unwrap();
+        let token = Arc::new(FileSignal::default());
+        let _watch = WATCHER.watch(&folder.join("1.txt"), &token).unwrap();
+
+        // act
+        rename(&folder, dir.path().join("sub.old")).unwrap();
+
+        // assert
+        assert!(wait_until(|| token.changed()));
     }
 }

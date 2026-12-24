@@ -1,7 +1,7 @@
 [package]
 name = "more-changetoken"
-version = "2.1.0"
-edition = "2018"
+version = "2.2.0"
+edition = "2024"
 authors = ["Chris Martinez <chris.s.martinez@outlook.com>"]
 description = "Provides support for change tokens"
 keywords = ["more", "change", "token"]
@@ -10,20 +10,21 @@ readme = "README.md"
 homepage = "https://commonsensesoftware.github.io/more-rs-changetoken/"
 repository = "https://github.com/commonsensesoftware/more-rs-changetoken"
 
-# RUSTDOCFLAGS="--cfg docsrs"; cargo +nightly doc
+# preview the docs.rs build, which requires nightly for feature badges:
+#   bash: RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --no-deps --open
+#   pwsh: $env:RUSTDOCFLAGS = "--cfg docsrs"; cargo +nightly doc --no-deps --open
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [lib]
 name = "tokens"
-path = "src/lib.rs"
 
 [features]
 fs = ["notify"]
 
 [dependencies]
-notify = { version = "8.2", optional = true }
+notify = { version = "9.0.1", optional = true }
 
 [dev-dependencies]
 more-changetoken = { path = ".", features = ["fs"] }

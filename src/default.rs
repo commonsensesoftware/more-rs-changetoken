@@ -1,8 +1,8 @@
 use crate::{Callback, ChangeToken, Registration, State};
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering::Relaxed},
         Arc, RwLock, Weak,
+        atomic::{AtomicBool, Ordering::Relaxed},
     },
     vec::IntoIter,
 };
@@ -112,8 +112,8 @@ mod tests {
     use super::*;
     use crate::assert_send_and_sync;
     use std::sync::{
-        atomic::{AtomicU8, Ordering::Relaxed},
         Arc,
+        atomic::{AtomicU8, Ordering::Relaxed},
     };
 
     #[test]

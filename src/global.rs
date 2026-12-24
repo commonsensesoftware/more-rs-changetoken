@@ -105,8 +105,8 @@ mod tests {
     use std::{
         mem::ManuallyDrop,
         sync::{
-            atomic::{AtomicBool, Ordering::Relaxed},
             Arc,
+            atomic::{AtomicBool, Ordering::Relaxed},
         },
     };
 

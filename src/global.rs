@@ -237,6 +237,9 @@ where
             handler: OnceLock::new(),
         });
         let registration = token.register(Box::new(Self::on_changed), Some(link.clone()));
+
+        // a token is allowed to invoke callbacks when this is evaluated so it cannot be locked
+        let changed = token.changed() && !token.must_poll();
         let mut current = self.lock();
 
         // if the token already changed on another thread, then the callback might have stored a newer registration
@@ -245,7 +248,7 @@ where
             return false;
         }
 
-        if !token.changed() || token.must_poll() {
+        if !changed {
             let previous = (
                 replace(&mut current.registration, registration),
                 current.token.replace(token),
@@ -717,5 +720,46 @@ mod tests {
 
         // assert
         assert_eq!((after_race, calls.load(Relaxed)), (1, 2));
+    }
+
+    #[test]
+    fn on_change_should_not_deadlock_when_evaluating_changed_invokes_callbacks() {
+        // arrange
+        struct Lazy(Shared, bool, AtomicBool);
+
+        impl ChangeToken for Lazy {
+            fn changed(&self) -> bool {
+                if self.1 && self.2.load(Relaxed) {
+                    self.0.notify();
+                }
+
+                self.0.changed()
+            }
+
+            fn register(&self, callback: Callback, state: State) -> Registration {
+                let registration = self.0.register(callback, state);
+                self.2.store(true, Relaxed);
+                registration
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::default());
+        let state = calls.clone();
+        let first = AtomicBool::new(true);
+        let (sender, receiver) = channel();
+
+        // act
+        spawn(move || {
+            let _subscription = on_change(
+                move || Lazy(Shared::default(), first.swap(false, Relaxed), AtomicBool::default()),
+                count,
+                Some(state),
+            );
+            sender.send(()).unwrap();
+        });
+
+        // assert
+        assert!(receiver.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert_eq!(calls.load(Relaxed), 1);
     }
 }

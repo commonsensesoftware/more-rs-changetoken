@@ -1,6 +1,6 @@
 use crate::{Callback, ChangeToken, Registration, State};
 use std::sync::{
-    Arc, RwLock, Weak,
+    Arc, Mutex, PoisonError, RwLock, Weak,
     atomic::{
         AtomicBool,
         Ordering::{AcqRel, Acquire},
@@ -9,22 +9,53 @@ use std::sync::{
 
 type CallbackRef = dyn Fn(State) + Send + Sync;
 
+type StateSlot = Mutex<State>;
+
+// clears the state when the callback, and therefore its registration, is dropped
+struct StateGuard(Weak<StateSlot>);
+
+impl Drop for StateGuard {
+    fn drop(&mut self) {
+        if let Some(slot) = self.0.upgrade() {
+            // the state must be dropped after the lock is released because it can run arbitrary code
+            let state = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+            drop(state);
+        }
+    }
+}
+
+// the state is owned by the token rather than the callback. if the callback owned the state, then state which holds its
+// own registration would never be released
+struct Entry {
+    callback: Weak<CallbackRef>,
+    state: Arc<StateSlot>,
+}
+
+impl Entry {
+    fn upgrade(&self) -> Option<(Arc<CallbackRef>, State)> {
+        let callback = self.callback.upgrade()?;
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner).clone();
+
+        Some((callback, state))
+    }
+}
+
 struct Ready {
     fired: bool,
-    callbacks: Vec<Arc<CallbackRef>>,
+    callbacks: Vec<(Arc<CallbackRef>, State)>,
 }
 
 #[derive(Default)]
 struct Notification {
     fired: AtomicBool,
-    callbacks: Vec<Weak<CallbackRef>>,
+    callbacks: Vec<Entry>,
 }
 
 impl Notification {
     fn fire(&self, once: bool) -> Ready {
         // collect the callbacks before reporting the change. a consumer that observes the change is allowed to drop its
         // registration, which must not prevent the callback from being invoked
-        let callbacks = self.callbacks.iter().filter_map(Weak::upgrade).collect();
+        let callbacks = self.callbacks.iter().filter_map(Entry::upgrade).collect();
         let fired = match self.fired.compare_exchange(false, once, AcqRel, Acquire) {
             Ok(value) => value,
             Err(value) => value,
@@ -33,13 +64,25 @@ impl Notification {
         Ready { fired, callbacks }
     }
 
-    fn register(&mut self, callback: Callback, state: State) -> Arc<CallbackRef> {
-        // the state is owned by the callback so that both are released when the registration is dropped
-        let source: Arc<CallbackRef> = Arc::new(move |_| callback(state.clone()));
+    // returns the entries that are no longer registered, which must be dropped after the lock is released
+    fn register(&mut self, callback: Callback, state: State) -> (Arc<CallbackRef>, Vec<Entry>) {
+        let state = Arc::new(Mutex::new(state));
+        let guard = StateGuard(Arc::downgrade(&state));
+        let source: Arc<CallbackRef> = Arc::new(move |state| {
+            let _ = &guard;
+            callback(state)
+        });
+        let stale = self
+            .callbacks
+            .extract_if(.., |entry| entry.callback.strong_count() == 0)
+            .collect();
 
-        self.callbacks.retain(|callback| callback.strong_count() > 0);
-        self.callbacks.push(Arc::downgrade(&source));
-        source
+        self.callbacks.push(Entry {
+            callback: Arc::downgrade(&source),
+            state,
+        });
+
+        (source, stale)
     }
 }
 
@@ -75,12 +118,12 @@ impl DefaultChangeToken {
         let notification = self.notification.read().unwrap().fire(self.once);
 
         if !notification.fired {
-            for callback in notification.callbacks {
+            for (callback, state) in notification.callbacks {
                 if !condition() {
                     break;
                 }
 
-                callback(None);
+                callback(state);
             }
         }
     }
@@ -94,7 +137,10 @@ impl ChangeToken for DefaultChangeToken {
     }
 
     fn register(&self, callback: Callback, state: State) -> Registration {
-        Registration::new(self.notification.write().unwrap().register(callback, state))
+        let (callback, stale) = self.notification.write().unwrap().register(callback, state);
+
+        drop(stale);
+        Registration::new(callback)
     }
 }
 
@@ -181,5 +227,23 @@ mod tests {
 
         // assert
         assert_eq!(Arc::strong_count(&state), 1);
+    }
+
+    #[test]
+    fn default_change_token_should_release_state_that_owns_its_registration() {
+        // arrange
+        let state = Arc::new(Mutex::new(Registration::none()));
+        let released = Arc::downgrade(&state);
+        let token = DefaultChangeToken::default();
+        let registration = token.register(Box::new(|_| {}), Some(state.clone()));
+
+        *state.lock().unwrap() = registration;
+
+        // act
+        drop(state);
+        drop(token);
+
+        // assert
+        assert!(released.upgrade().is_none());
     }
 }

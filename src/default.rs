@@ -1,9 +1,12 @@
 use crate::{Callback, ChangeToken, Registration, State};
-use std::sync::{
-    Arc, Mutex, PoisonError, RwLock, Weak,
-    atomic::{
-        AtomicBool,
-        Ordering::{AcqRel, Acquire},
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    sync::{
+        Arc, Mutex, PoisonError, RwLock, Weak,
+        atomic::{
+            AtomicBool,
+            Ordering::{AcqRel, Acquire},
+        },
     },
 };
 
@@ -117,14 +120,25 @@ impl DefaultChangeToken {
     pub(crate) fn notify_while(&self, condition: impl Fn() -> bool) {
         let notification = self.notification.read().unwrap().fire(self.once);
 
-        if !notification.fired {
-            for (callback, state) in notification.callbacks {
-                if !condition() {
-                    break;
-                }
+        if notification.fired {
+            return;
+        }
 
-                callback(state);
+        let mut panic = None;
+
+        for (callback, state) in notification.callbacks {
+            if !condition() {
+                break;
             }
+
+            // a panic must not prevent the remaining callbacks from being invoked
+            if let Err(error) = catch_unwind(AssertUnwindSafe(|| callback(state))) {
+                panic.get_or_insert(error);
+            }
+        }
+
+        if let Some(panic) = panic {
+            resume_unwind(panic);
         }
     }
 }
@@ -245,5 +259,26 @@ mod tests {
 
         // assert
         assert!(released.upgrade().is_none());
+    }
+
+    #[test]
+    fn default_change_token_should_invoke_remaining_callbacks_when_callback_panics() {
+        // arrange
+        let counter = Arc::new(AtomicU8::default());
+        let token = DefaultChangeToken::default();
+        let _first = token.register(Box::new(|_| panic!("expected by test")), None);
+        let _second = token.register(
+            Box::new(|state| {
+                state.unwrap().downcast_ref::<AtomicU8>().unwrap().fetch_add(1, Relaxed);
+            }),
+            Some(counter.clone()),
+        );
+
+        // act
+        let result = catch_unwind(AssertUnwindSafe(|| token.notify()));
+
+        // assert
+        assert!(result.is_err());
+        assert_eq!(counter.load(Relaxed), 1);
     }
 }

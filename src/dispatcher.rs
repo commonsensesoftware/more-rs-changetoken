@@ -21,6 +21,7 @@ struct State {
     dequeued: usize,
     workers: usize,
     standby: bool,
+    standby_failed: bool,
 }
 
 /// Represents a queue of signals that are delivered on a background thread.
@@ -59,6 +60,7 @@ impl Dispatcher {
                 dequeued: 0,
                 workers: 0,
                 standby: false,
+                standby_failed: false,
             }),
             drained: Condvar::new(),
             stall_timeout,
@@ -87,11 +89,11 @@ impl Dispatcher {
     pub(crate) fn resume(&'static self) -> bool {
         let mut state = self.lock();
 
-        if state.workers == 0 {
+        if state.workers == 0 || state.standby_failed {
             self.ensure_threads(&mut state);
         }
 
-        state.pending.is_empty() || state.workers > 0
+        state.pending.is_empty() || (state.workers > 0 && !state.standby_failed)
     }
 
     // if a thread cannot be started, the signals remain queued until the next signal or resume
@@ -104,6 +106,7 @@ impl Dispatcher {
             state.workers = usize::from(self.spawn(Self::work).is_ok());
         } else if !state.standby {
             state.standby = self.spawn(Self::stand_by).is_ok();
+            state.standby_failed = !state.standby;
         }
     }
 
@@ -411,6 +414,27 @@ mod tests {
         // assert
         assert_eq!(resumed, [false, true]);
         assert_eq!(receiver.recv_timeout(TIMEOUT), Ok(1));
+        assert!(is_shut_down(&DISPATCHER));
+    }
+
+    #[test]
+    fn dispatcher_should_not_deadlock_when_resumed_after_standby_fails_to_start() {
+        // arrange
+        static DISPATCHER: Dispatcher = Dispatcher::new(Duration::from_millis(25));
+        let (sender, receiver) = channel();
+        let (_blocker, release) = block(&DISPATCHER);
+        let target = action(move || sender.send(1).unwrap());
+
+        DISPATCHER.spawn_failures.store(2, std::sync::atomic::Ordering::Relaxed);
+        DISPATCHER.enqueue(Arc::downgrade(&target));
+
+        // act
+        let resumed = [DISPATCHER.resume(), DISPATCHER.resume()];
+
+        // assert
+        assert_eq!(resumed, [false, true]);
+        assert_eq!(receiver.recv_timeout(TIMEOUT), Ok(1));
+        drop(release);
         assert!(is_shut_down(&DISPATCHER));
     }
 }

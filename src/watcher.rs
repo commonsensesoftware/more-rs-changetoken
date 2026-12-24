@@ -221,12 +221,16 @@ impl FileWatcher {
 
         // the files are no longer watched so nothing else is guaranteed to start the dispatcher if it failed to. this is
         // limited because adding and removing files waits for this thread. creating another token also tries again
+        if DISPATCHER.resume() {
+            return;
+        }
+
         for delay in RESUME_DELAYS {
+            sleep(delay);
+
             if DISPATCHER.resume() {
                 break;
             }
-
-            sleep(delay);
         }
     }
 }

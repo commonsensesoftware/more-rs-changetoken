@@ -402,7 +402,12 @@ fn follow_links(path: &Path) -> Vec<(PathBuf, PathBuf)> {
 // whether names are case-sensitive depends on the file system, but this matches the default for each platform
 fn is_same_path(path: &Path, other: &Path) -> bool {
     if cfg!(any(windows, target_vendor = "apple")) {
-        path.as_os_str().eq_ignore_ascii_case(other.as_os_str())
+        let (path, other) = (path.as_os_str(), other.as_os_str());
+
+        path.eq_ignore_ascii_case(other)
+            || (!path.is_ascii()
+                && !other.is_ascii()
+                && matches!((path.to_str(), other.to_str()), (Some(a), Some(b)) if a.to_lowercase() == b.to_lowercase()))
     } else {
         path == other
     }
@@ -647,13 +652,18 @@ mod tests {
     fn is_same_path_should_match_case_sensitivity_of_platform() {
         // arrange
         let path = Path::new("folder/Config.json");
-        let other = Path::new("folder/config.json");
+        let accented = Path::new("folder/\u{c9}.json");
+        let expected = cfg!(any(windows, target_vendor = "apple"));
 
         // act
-        let same = is_same_path(path, other);
+        let same = is_same_path(path, Path::new("folder/config.json"));
+        let same_accented = is_same_path(accented, Path::new("folder/\u{e9}.json"));
+        let different = is_same_path(path, accented);
 
         // assert
-        assert_eq!(same, cfg!(any(windows, target_vendor = "apple")));
+        assert_eq!(same, expected);
+        assert_eq!(same_accented, expected);
+        assert!(!different);
     }
 
     #[cfg(unix)]

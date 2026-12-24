@@ -2,7 +2,10 @@ use crate::{Callback, ChangeToken, Registration, State};
 use std::{
     sync::{
         Arc, RwLock, Weak,
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{
+            AtomicBool,
+            Ordering::{AcqRel, Acquire},
+        },
     },
     vec::IntoIter,
 };
@@ -33,19 +36,19 @@ struct Notification {
 
 impl Notification {
     fn fire(&self, once: bool) -> Ready {
-        let fired = match self.fired.compare_exchange(false, once, Relaxed, Relaxed) {
+        // collect the callbacks before reporting the change. a consumer that observes the change is allowed to drop its
+        // registration, which must not prevent the callback from being invoked
+        let callbacks = self
+            .callbacks
+            .iter()
+            .filter_map(|r| r.0.upgrade().map(|c| (c, r.1.clone())))
+            .collect();
+        let fired = match self.fired.compare_exchange(false, once, AcqRel, Acquire) {
             Ok(value) => value,
             Err(value) => value,
         };
 
-        Ready {
-            fired,
-            callbacks: self
-                .callbacks
-                .iter()
-                .filter_map(|r| r.0.upgrade().map(|c| (c, r.1.clone())))
-                .collect(),
-        }
+        Ready { fired, callbacks }
     }
 
     fn register(&mut self, callback: Callback, state: State) -> Arc<StatefulCallback> {
@@ -99,7 +102,7 @@ impl ChangeToken for DefaultChangeToken {
     #[inline]
     fn changed(&self) -> bool {
         // always false unless self.once = true, which is used by SingleChangeToken
-        self.notification.read().unwrap().fired.load(Relaxed)
+        self.notification.read().unwrap().fired.load(Acquire)
     }
 
     fn register(&self, callback: Callback, state: State) -> Registration {

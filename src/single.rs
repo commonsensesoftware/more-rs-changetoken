@@ -69,7 +69,7 @@ mod tests {
         let changed = token.changed();
 
         // assert
-        assert_eq!(changed, false);
+        assert!(!changed);
     }
 
     #[test]
@@ -81,7 +81,7 @@ mod tests {
         token.notify();
 
         // assert
-        assert_eq!(token.changed(), true);
+        assert!(token.changed());
     }
 
     #[test]

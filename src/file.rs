@@ -185,7 +185,7 @@ mod tests {
         sleep(Duration::from_millis(250));
 
         // assert
-        assert_eq!(changed.load(Relaxed), false);
+        assert!(!changed.load(Relaxed));
     }
 
     #[test]

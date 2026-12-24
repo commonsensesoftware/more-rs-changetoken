@@ -116,7 +116,7 @@ mod tests {
         let changed = token.changed();
 
         // assert
-        assert_eq!(changed, false);
+        assert!(!changed);
     }
 
     #[test]
@@ -134,7 +134,7 @@ mod tests {
         let changed = token.changed();
 
         // assert
-        assert_eq!(changed, true);
+        assert!(changed);
     }
 
     #[test]
@@ -150,7 +150,7 @@ mod tests {
         let changed = token.changed();
 
         // assert
-        assert_eq!(changed, true);
+        assert!(changed);
     }
 
     #[test]
@@ -164,7 +164,7 @@ mod tests {
         let poll_required = token.must_poll();
 
         // assert
-        assert_eq!(poll_required, true);
+        assert!(poll_required);
     }
 
     #[test]
@@ -178,7 +178,7 @@ mod tests {
         let poll_required = token.must_poll();
 
         // assert
-        assert_eq!(poll_required, false);
+        assert!(!poll_required);
     }
 
     #[test]

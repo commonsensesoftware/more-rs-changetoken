@@ -41,13 +41,12 @@ pub trait ChangeToken: Send + Sync {
     /// Gets a value that indicates if a change has occurred.
     fn changed(&self) -> bool;
 
-    /// Indicates if this token will proactively raise callbacks.
+    /// Indicates if the consumer must poll this token to detect changes.
     ///
     /// # Remarks
     ///
-    /// If `false`, the token consumer should expect for that any callback
-    /// specified in [`register`](ChangeToken::register) will be invoked
-    /// when a change occurs. If `false`, the token consumer must poll
+    /// If `false`, which is the default, any callback specified in [`register`](ChangeToken::register) is invoked when
+    /// a change occurs. If `true`, callbacks are not guaranteed to be invoked and the token consumer must poll
     /// [`changed`](ChangeToken::changed) to detect changes.
     fn must_poll(&self) -> bool {
         false

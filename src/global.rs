@@ -30,8 +30,8 @@ const MAX_ATTEMPTS_WITHOUT_DELAY: u32 = 8;
 ///
 /// # Remarks
 ///
-/// If the token changes while the subscription is being set up, the consumer can be invoked on the calling thread before
-/// this function returns. Avoid holding a lock that is also required by the consumer when calling this function.
+/// If the token changes while the subscription is being set up, the consumer can be invoked on the calling thread
+/// before this function returns. Avoid holding a lock that is also required by the consumer when calling this function.
 ///
 /// If the consumer panics, the subscription remains active. The subscription ends if the producer panics or repeatedly
 /// provides tokens that have already changed because there is no token left to wait for.
@@ -167,8 +167,9 @@ where
         }
     }
 
-    // a token that has already changed is either the result of changes in quick succession, which is worth trying again,
-    // or the producer only has such tokens. there isn't a way to tell them apart so the number of attempts is limited
+    // a token that has already changed is either the result of changes in quick succession, which is worth trying
+    // again, or the producer only has such tokens. there isn't a way to tell them apart so the number of attempts is
+    // limited
     fn produce_fresh(&self) -> Option<Produced<TToken>> {
         for attempt in 0..MAX_ATTEMPTS {
             if self.is_closed() {
@@ -212,8 +213,8 @@ where
 
             let replacement = self.produce_fresh();
 
-            // if the token had already changed when it was produced and there isn't a replacement, then the producer only
-            // provides tokens that have already changed, which is not a new change
+            // if the token had already changed when it was produced and there isn't a replacement, then the producer
+            // only provides tokens that have already changed, which is not a new change
             if fresh || replacement.is_some() {
                 self.consume(&mut panic);
             }
@@ -285,7 +286,8 @@ where
     }
 }
 
-// a callback in progress also references the registration so it must be explicitly closed when the subscription is dropped
+// a callback in progress also references the registration so it must be explicitly closed when the subscription is
+// dropped
 struct ChangeTokenSubscription<TToken, TProducer, TConsumer, TState>(
     Arc<ChangeTokenRegistration<TToken, TProducer, TConsumer, TState>>,
 );

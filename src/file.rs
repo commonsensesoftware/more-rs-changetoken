@@ -11,8 +11,8 @@ use std::{path::Path, sync::Arc};
 /// Registered notifications always occur on another thread. The thread is shared by all file change tokens, which means
 /// that a callback that takes a long time to complete can delay the notifications of other tokens.
 ///
-/// Dropping the token cancels any callback that has not started. It does not wait for a callback that is already running
-/// to complete.
+/// Dropping the token cancels any callback that has not started. It does not wait for a callback that is already
+/// running to complete.
 pub struct FileChangeToken {
     inner: Arc<FileSignal>,
     _watch: Option<FileWatch>,

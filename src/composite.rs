@@ -45,6 +45,11 @@ impl Mediator {
 }
 
 /// Represents a composition of one or more [`ChangeToken`](ChangeToken) instances.
+///
+/// # Remarks
+///
+/// [`must_poll`](ChangeToken::must_poll) is only `true` if it is `true` for every token. If only some of the tokens must
+/// be polled, their changes are reported by [`changed`](ChangeToken::changed), but do not invoke any callbacks.
 pub struct CompositeChangeToken {
     inner: SharedChangeToken<SingleChangeToken>,
     mediator: Arc<Mediator>,

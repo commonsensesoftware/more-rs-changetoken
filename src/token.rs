@@ -48,6 +48,9 @@ pub trait ChangeToken: Send + Sync {
     /// If `false`, which is the default, any callback specified in [`register`](ChangeToken::register) is invoked when
     /// a change occurs. If `true`, callbacks are not guaranteed to be invoked and the token consumer must poll
     /// [`changed`](ChangeToken::changed) to detect changes.
+    ///
+    /// A token composed of other tokens, such as [`CompositeChangeToken`](crate::CompositeChangeToken), can support
+    /// callbacks for only some of them.
     fn must_poll(&self) -> bool {
         false
     }

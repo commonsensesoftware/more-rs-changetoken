@@ -6,7 +6,7 @@
 
 The [`FileChangeToken`] is a special type of [`ChangeToken`](default.md), which watches for changes to a file and notifies its consumers when a change is observed. The [`FileChangeToken`] only considers a single change. Once a change has been observed, it will not monitor further changes. The implementation is functionally equivalent to [`SingleChangeToken`](single.md), but for a file change.
 
->**Important**: [`FileChangeToken`] callbacks are always invoked on another thread; otherwise, the caller would be blocked waiting for a change.
+>**Important**: [`FileChangeToken`] callbacks are always invoked on another thread; otherwise, the caller would be blocked waiting for a change. The one exception is a consumer registered with [`tokens::on_change`], which can be invoked on the calling thread if the file changes while [`tokens::on_change`] is still being set up.
 
 All [`FileChangeToken`] instances share a single file watcher thread and a single thread that invokes callbacks. The file watcher only runs while there is at least one [`FileChangeToken`] and the callback thread only runs while there are callbacks to invoke. This has a few implications:
 

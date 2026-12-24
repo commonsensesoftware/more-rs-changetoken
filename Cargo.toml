@@ -2,6 +2,7 @@
 name = "more-changetoken"
 version = "2.2.0"
 edition = "2024"
+rust-version = "1.91"
 authors = ["Chris Martinez <chris.s.martinez@outlook.com>"]
 description = "Provides support for change tokens"
 keywords = ["more", "change", "token"]

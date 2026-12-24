@@ -55,9 +55,9 @@ type Identity = (u64, u64);
 impl Active {
     fn watch(&mut self, folder: &Path) -> Result<()> {
         // the operating system ends a watch when the folder is deleted and follows the folder when it is renamed, so an
-        // existing watch might not be for the folder that is there now. watching the folder again is harmless, except on
-        // Windows where it discards changes that have not been reported to the other tokens in the same folder. it is
-        // only done there if necessary
+        // existing watch might not be for the folder that is there now. watching the folder again is harmless, except
+        // on Windows where it discards changes that have not been reported to the other tokens in the same folder. it
+        // is only done there if necessary
         let identity = identify(folder);
         let watched = cfg!(windows)
             && self
@@ -240,8 +240,8 @@ impl FileWatcher {
             DISPATCHER.enqueue(file.token);
         }
 
-        // the files are no longer watched so nothing else is guaranteed to start the dispatcher if it failed to. this is
-        // limited because adding and removing files waits for this thread. creating another token also tries again
+        // the files are no longer watched so nothing else is guaranteed to start the dispatcher if it failed to. this
+        // is limited because adding and removing files waits for this thread. creating another token also tries again
         if DISPATCHER.resume() {
             return;
         }
@@ -410,10 +410,18 @@ fn is_same_path(path: &Path, other: &Path) -> bool {
     if cfg!(any(windows, target_vendor = "apple")) {
         let (path, other) = (path.as_os_str(), other.as_os_str());
 
-        path.eq_ignore_ascii_case(other)
-            || (!path.is_ascii()
-                && !other.is_ascii()
-                && matches!((path.to_str(), other.to_str()), (Some(a), Some(b)) if a.to_lowercase() == b.to_lowercase()))
+        if path.eq_ignore_ascii_case(other) {
+            return true;
+        }
+
+        if path.is_ascii() || other.is_ascii() {
+            return false;
+        }
+
+        match (path.to_str(), other.to_str()) {
+            (Some(path), Some(other)) => path.to_lowercase() == other.to_lowercase(),
+            _ => false,
+        }
     } else {
         path == other
     }

@@ -28,15 +28,15 @@ struct State {
 ///
 /// # Remarks
 ///
-/// A worker thread only exists while there is something to deliver. It is started by the first enqueued signal and exits
-/// once the queue is empty.
+/// A worker thread only exists while there is something to deliver. It is started by the first enqueued signal and
+/// exits once the queue is empty.
 ///
 /// Signals are weakly referenced. Dropping the target of a signal is all that is required to cancel it.
 ///
-/// A callback is allowed to block, including on something that only another queued callback can provide. To prevent that
-/// from being a deadlock, a standby thread exists while signals are queued behind a running callback. If nothing is
-/// dequeued for the duration of the stall timeout, the standby becomes an additional worker. Threads are therefore only
-/// added beyond the worker and its standby when callbacks are actually stuck.
+/// A callback is allowed to block, including on something that only another queued callback can provide. To prevent
+/// that from being a deadlock, a standby thread exists while signals are queued behind a running callback. If nothing
+/// is dequeued for the duration of the stall timeout, the standby becomes an additional worker. Threads are therefore
+/// only added beyond the worker and its standby when callbacks are actually stuck.
 ///
 /// No lock is held while a callback runs, which means that a callback can freely create, drop, or signal other tokens.
 pub(crate) struct Dispatcher {
@@ -129,8 +129,8 @@ impl Dispatcher {
 
     fn work(&'static self) {
         while let Some(target) = self.dequeue() {
-            // a panic is reported by the panic hook, but it must not prevent the delivery of unrelated signals. dropping
-            // the target can also run arbitrary code if this ends up being the last reference
+            // a panic is reported by the panic hook, but it must not prevent the delivery of unrelated signals.
+            // dropping the target can also run arbitrary code if this ends up being the last reference
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 if let Some(target) = target.upgrade() {
                     target.signal();

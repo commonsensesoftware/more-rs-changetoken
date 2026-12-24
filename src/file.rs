@@ -1,19 +1,21 @@
-use crate::{Callback, ChangeToken, Registration, SingleChangeToken, State};
-use notify::{Config, RecommendedWatcher, RecursiveMode::NonRecursive, Watcher};
-use std::path::Path;
-use std::sync::Arc;
-use std::sync::mpsc::channel;
-use std::thread::{JoinHandle, spawn};
+use crate::{
+    Callback, ChangeToken, Registration, SingleChangeToken, State,
+    watcher::{FileWatch, WATCHER},
+};
+use std::{path::Path, sync::Arc};
 
 /// Represents a [`ChangeToken`](ChangeToken) for a file.
 ///
 /// # Remarks
 ///
-/// Registered notifications always occur on another thread.
+/// Registered notifications always occur on another thread. The thread is shared by all file change tokens, which means
+/// that a callback that takes a long time to complete can delay the notifications of other tokens.
+///
+/// Dropping the token cancels any notification that has not started. It does not wait for a callback that is already
+/// running to complete.
 pub struct FileChangeToken {
-    watcher: Option<RecommendedWatcher>,
-    handle: Option<JoinHandle<()>>,
     inner: Arc<SingleChangeToken>,
+    _watch: Option<FileWatch>,
 }
 
 impl FileChangeToken {
@@ -23,37 +25,10 @@ impl FileChangeToken {
     ///
     /// * `path` - The [path](std::path::Path) of the file to watch for changes
     pub fn new<T: AsRef<Path>>(path: T) -> Self {
-        let file = path.as_ref().to_path_buf();
-        let path = file.clone();
         let inner = Arc::new(SingleChangeToken::default());
-        let handler = inner.clone();
-        let (sender, receiver) = channel();
-        let mut watcher = RecommendedWatcher::new(sender, Config::default()).unwrap_or_else(|e| panic!("{}", e));
-        let handle = spawn(move || {
-            while let Ok(Ok(event)) = receiver.recv() {
-                let changed = event.kind.is_modify() || event.kind.is_create() || event.kind.is_remove();
+        let watch = WATCHER.watch(path.as_ref(), &inner).unwrap_or_else(|e| panic!("{}", e));
 
-                if changed || event.need_rescan() {
-                    let mut paths = event.paths.iter();
-                    let other = path.as_os_str();
-
-                    if paths.any(|p| p.as_os_str().eq_ignore_ascii_case(other)) {
-                        handler.notify();
-                        break;
-                    }
-                }
-            }
-        });
-
-        if let Some(folder) = file.parent() && folder.exists() {
-            watcher.watch(folder, NonRecursive).unwrap();
-        }
-
-        Self {
-            watcher: Some(watcher),
-            handle: Some(handle),
-            inner,
-        }
+        Self { inner, _watch: watch }
     }
 }
 
@@ -69,26 +44,21 @@ impl ChangeToken for FileChangeToken {
     }
 }
 
-impl Drop for FileChangeToken {
-    fn drop(&mut self) {
-        let _ = self.watcher.take();
-
-        if let Some(handle) = self.handle.take() {
-            handle.join().ok();
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assert_send_and_sync;
+    use crate::{assert_send_and_sync, on_change};
     use std::sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc::{RecvTimeoutError, channel},
     };
     use std::time::{Duration, Instant};
-    use std::{fs::File, io::Write, thread::sleep};
+    use std::{
+        fs::{File, write},
+        io::Write,
+        thread::sleep,
+    };
     use tempfile::{NamedTempFile, TempPath, tempdir};
 
     #[test]
@@ -293,5 +263,66 @@ mod tests {
 
         // assert
         assert!(changed.load(Relaxed));
+    }
+
+    #[test]
+    fn token_should_be_droppable_from_its_own_callback() {
+        // arrange
+        let dir = tempdir().expect("temp dir");
+        let path = dir.path().join("file.txt");
+        let slot = Arc::new(Mutex::new(None::<(FileChangeToken, Registration)>));
+        let (sender, receiver) = channel();
+        let token = FileChangeToken::new(&path);
+        let owner = slot.clone();
+        let registration = token.register(
+            Box::new(move |_| {
+                drop(owner.lock().unwrap().take());
+                sender.send(()).unwrap();
+            }),
+            None,
+        );
+
+        *slot.lock().unwrap() = Some((token, registration));
+
+        // act
+        write(&path, "updated").unwrap();
+
+        // assert
+        assert!(receiver.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert!(slot.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn on_change_should_signal_each_change_until_subscription_is_dropped() {
+        // arrange
+        let dir = tempdir().expect("temp dir");
+        let path = dir.path().join("file.txt");
+        let (sender, receiver) = channel();
+        let file = path.clone();
+        let subscription = on_change(
+            move || FileChangeToken::new(&file),
+            move |_: Option<Arc<()>>| sender.send(()).unwrap(),
+            None,
+        );
+        let mut changes = 0;
+
+        for i in 0..3 {
+            write(&path, i.to_string()).unwrap();
+            changes += usize::from(receiver.recv_timeout(Duration::from_secs(5)).is_ok());
+            sleep(Duration::from_millis(250));
+            while receiver.try_recv().is_ok() {}
+        }
+
+        // act
+        drop(subscription);
+        write(&path, "updated").unwrap();
+
+        // assert
+        // the consumer owns the only sender so a disconnect means that it was dropped without being called again
+        assert_eq!(changes, 3);
+        assert_eq!(
+            receiver.recv_timeout(Duration::from_secs(5)),
+            Err(RecvTimeoutError::Disconnected)
+        );
     }
 }

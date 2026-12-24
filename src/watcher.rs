@@ -56,8 +56,11 @@ impl Active {
         // Windows where it discards changes that have not been reported to the other tokens in the same folder. it is
         // only done there if necessary
         let identity = identify(folder);
-        let watched = identity.is_some()
-            && self.folders.get(folder).is_some_and(|f| f.identity == identity)
+        let watched = cfg!(windows)
+            && self
+                .folders
+                .get(folder)
+                .is_some_and(|f| is_same_folder(f.identity, identity))
             && self.watcher.watched_paths()?.iter().any(|w| w.path == folder);
 
         if !watched {
@@ -70,7 +73,11 @@ impl Active {
             .or_insert(Folder { files: 0, identity });
 
         entry.files += 1;
-        entry.identity = identity;
+
+        if !watched {
+            entry.identity = identity;
+        }
+
         Ok(())
     }
 
@@ -398,6 +405,14 @@ fn is_same_path(path: &Path, other: &Path) -> bool {
         path.as_os_str().eq_ignore_ascii_case(other.as_os_str())
     } else {
         path == other
+    }
+}
+
+// not all folders can be identified. discarding changes is worse than not noticing that a folder was replaced
+fn is_same_folder(identity: Option<Identity>, other: Option<Identity>) -> bool {
+    match (identity, other) {
+        (Some(identity), Some(other)) => identity == other,
+        _ => true,
     }
 }
 
@@ -736,5 +751,22 @@ mod tests {
             assert!(watch1.unwrap().is_some());
             assert!(watch2.unwrap().is_some());
         }
+    }
+
+    #[test]
+    fn is_same_folder_should_only_be_false_when_both_identities_are_known() {
+        // arrange
+        let identities = [
+            (Some((1, 1)), Some((1, 1))),
+            (Some((1, 1)), Some((1, 2))),
+            (None, Some((1, 1))),
+            (Some((1, 1)), None),
+        ];
+
+        // act
+        let same = identities.map(|(identity, other)| is_same_folder(identity, other));
+
+        // assert
+        assert_eq!(same, [true, false, true, true]);
     }
 }

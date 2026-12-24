@@ -1,6 +1,6 @@
 use crate::{
-    Callback, ChangeToken, Registration, SingleChangeToken, State,
-    watcher::{FileWatch, WATCHER},
+    Callback, ChangeToken, Registration, State,
+    watcher::{FileSignal, FileWatch, WATCHER},
 };
 use std::{path::Path, sync::Arc};
 
@@ -11,10 +11,10 @@ use std::{path::Path, sync::Arc};
 /// Registered notifications always occur on another thread. The thread is shared by all file change tokens, which means
 /// that a callback that takes a long time to complete can delay the notifications of other tokens.
 ///
-/// Dropping the token cancels any notification that has not started. It does not wait for a callback that is already
-/// running to complete.
+/// Dropping the token cancels any callback that has not started. It does not wait for a callback that is already running
+/// to complete.
 pub struct FileChangeToken {
-    inner: Arc<SingleChangeToken>,
+    inner: Arc<FileSignal>,
     _watch: Option<FileWatch>,
 }
 
@@ -25,7 +25,7 @@ impl FileChangeToken {
     ///
     /// * `path` - The [path](std::path::Path) of the file to watch for changes
     pub fn new<T: AsRef<Path>>(path: T) -> Self {
-        let inner = Arc::new(SingleChangeToken::default());
+        let inner = Arc::new(FileSignal::default());
         let watch = WATCHER.watch(path.as_ref(), &inner).unwrap_or_else(|e| panic!("{}", e));
 
         Self { inner, _watch: watch }
@@ -41,6 +41,12 @@ impl ChangeToken for FileChangeToken {
     #[inline]
     fn register(&self, callback: Callback, state: State) -> Registration {
         self.inner.register(callback, state)
+    }
+}
+
+impl Drop for FileChangeToken {
+    fn drop(&mut self) {
+        self.inner.cancel();
     }
 }
 
@@ -324,5 +330,37 @@ mod tests {
             receiver.recv_timeout(Duration::from_secs(5)),
             Err(RecvTimeoutError::Disconnected)
         );
+    }
+
+    #[test]
+    fn remaining_callbacks_should_not_be_invoked_when_token_is_dropped_while_callback_is_running() {
+        // arrange
+        let dir = tempdir().expect("temp dir");
+        let path = dir.path().join("file.txt");
+        let token = FileChangeToken::new(&path);
+        let (started, wait_for_start) = channel();
+        let (release, wait_for_release) = channel::<()>();
+        let wait_for_release = Mutex::new(wait_for_release);
+        let invoked = Arc::<AtomicBool>::default();
+        let _first = token.register(
+            Box::new(move |_| {
+                started.send(()).unwrap();
+                let _ = wait_for_release.lock().unwrap().recv();
+            }),
+            None,
+        );
+        let second = invoked.clone();
+        let _second = token.register(Box::new(move |_| second.store(true, Relaxed)), None);
+
+        write(&path, "updated").unwrap();
+        wait_for_start.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // act
+        drop(token);
+        drop(release);
+        sleep(Duration::from_millis(250));
+
+        // assert
+        assert!(!invoked.load(Relaxed));
     }
 }

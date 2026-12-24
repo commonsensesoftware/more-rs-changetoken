@@ -19,6 +19,11 @@ impl SingleChangeToken {
     pub fn notify(&self) {
         self.0.notify()
     }
+
+    #[cfg(feature = "fs")]
+    pub(crate) fn notify_while(&self, condition: impl Fn() -> bool) {
+        self.0.notify_while(condition)
+    }
 }
 
 impl Default for SingleChangeToken {

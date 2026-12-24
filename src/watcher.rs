@@ -5,7 +5,7 @@ use crate::{
 use notify::{Config, ErrorKind, Event, RecommendedWatcher, RecursiveMode::NonRecursive, Result, Watcher as _};
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf, absolute},
+    path::{Component, Path, PathBuf, absolute},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{
@@ -16,6 +16,9 @@ use std::{
     thread::sleep,
     time::Duration,
 };
+
+// the same limit used by Linux, which prevents following a cycle forever
+const MAX_LINKS: usize = 40;
 
 const RESUME_DELAYS: [Duration; 4] = [
     Duration::from_millis(10),
@@ -28,7 +31,7 @@ const RESUME_DELAYS: [Duration; 4] = [
 pub(crate) static WATCHER: FileWatcher = FileWatcher::new();
 
 struct WatchedFile {
-    path: PathBuf,
+    paths: Vec<PathBuf>,
     token: Weak<FileSignal>,
 }
 
@@ -121,6 +124,7 @@ impl FileWatcher {
         let Some((folder, path)) = resolve(path) else {
             return Ok(None);
         };
+        let targets = follow_links(&path);
         let mut guard = lock(&self.active);
         let mut active = match guard.take() {
             Some(active) => active,
@@ -129,7 +133,22 @@ impl FileWatcher {
                 folders: HashMap::new(),
             },
         };
+        let mut paths = Vec::with_capacity(targets.len() + 1);
+        let mut folders = Vec::with_capacity(targets.len() + 1);
         let result = active.watch(&folder);
+
+        if result.is_ok() {
+            paths.push(path);
+            folders.push(folder);
+
+            // the requested path is still watched if a target cannot be, such as when the link is broken
+            for (folder, path) in targets {
+                if active.watch(&folder).is_ok() {
+                    paths.push(path);
+                    folders.push(folder);
+                }
+            }
+        }
 
         if !active.folders.is_empty() {
             *guard = Some(active);
@@ -148,13 +167,13 @@ impl FileWatcher {
         // the file is added after the watcher thread has responded so that the remaining events of a change that is
         // already being processed are not mistaken for a new change
         lock(&self.files).push(WatchedFile {
-            path,
+            paths,
             token: token.clone(),
         });
 
         Ok(Some(FileWatch {
             owner: self,
-            folder,
+            folders,
             token,
         }))
     }
@@ -174,11 +193,19 @@ impl FileWatcher {
         // a file is removed the first time it changes, which ensures its token is enqueued at most once
         let changed: Vec<_> = lock(&self.files)
             .extract_if(.., |file| {
-                if rescan {
-                    return event.paths.is_empty() || event.paths.iter().any(|p| file.path.starts_with(p));
+                if rescan && event.paths.is_empty() {
+                    return true;
                 }
 
-                event.paths.iter().any(|p| is_same_path(p, &file.path))
+                file.paths.iter().any(|path| {
+                    event.paths.iter().any(|p| {
+                        if rescan {
+                            path.starts_with(p)
+                        } else {
+                            is_same_path(p, path)
+                        }
+                    })
+                })
             })
             .collect();
 
@@ -206,7 +233,7 @@ impl FileWatcher {
 /// Represents a file being watched, which stops when dropped.
 pub(crate) struct FileWatch {
     owner: &'static FileWatcher,
-    folder: PathBuf,
+    folders: Vec<PathBuf>,
     token: Weak<FileSignal>,
 }
 
@@ -217,7 +244,9 @@ impl Drop for FileWatch {
         let mut guard = lock(&self.owner.active);
 
         if let Some(active) = guard.as_mut() {
-            active.unwatch(&self.folder);
+            for folder in &self.folders {
+                active.unwatch(folder);
+            }
 
             if active.folders.is_empty() {
                 *guard = None;
@@ -277,6 +306,72 @@ fn resolve(path: &Path) -> Option<(PathBuf, PathBuf)> {
     let path = folder.join(name);
 
     Some((folder, path))
+}
+
+// gets the location of everything a file depends on when it is a symbolic link, which is each link that is followed and
+// the file at the end. a link in the middle of a relative target is included because replacing it changes the file. for
+// example, Kubernetes updates a mounted file by replacing '..data' in 'app.json -> ..data/app.json'
+fn follow_links(path: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let mut locations = Vec::new();
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return locations;
+    };
+    let mut folder = parent.to_path_buf();
+    let mut remaining = PathBuf::from(name);
+    let mut links = 0;
+
+    loop {
+        let mut components = remaining.components();
+        let Some(component) = components.next() else {
+            break;
+        };
+        let rest = components.as_path().to_path_buf();
+        let name = match component {
+            Component::Normal(name) => name,
+            Component::ParentDir => {
+                folder.pop();
+                remaining = rest;
+                continue;
+            }
+            _ => {
+                remaining = rest;
+                continue;
+            }
+        };
+        let current = folder.join(name);
+
+        match current.read_link() {
+            Ok(target) if links < MAX_LINKS => {
+                links += 1;
+                locations.push((folder.clone(), current));
+
+                if target.has_root() {
+                    // links to the folders of an absolute path are not included because they can be anywhere, including
+                    // the root of the file system, which is expensive to watch
+                    let Some((parent, target)) = resolve(&folder.join(target)) else {
+                        break;
+                    };
+
+                    remaining = Path::new(target.file_name().unwrap_or_default()).join(rest);
+                    folder = parent;
+                } else {
+                    remaining = target.join(rest);
+                }
+            }
+            Ok(_) => break,
+            Err(_) if rest.as_os_str().is_empty() => {
+                locations.push((folder, current));
+                break;
+            }
+            Err(_) => {
+                folder = current;
+                remaining = rest;
+            }
+        }
+    }
+
+    // the first location is always the requested path
+    locations.into_iter().skip(1).collect()
 }
 
 // whether names are case-sensitive depends on the file system, but this matches the default for each platform
@@ -444,7 +539,7 @@ mod tests {
         let path = dir.path().join("1.txt");
         let token = Arc::new(FileSignal::default());
         let _watch = WATCHER.watch(&path, &token).unwrap();
-        let path = lock(&WATCHER.files)[0].path.clone();
+        let path = lock(&WATCHER.files)[0].paths[0].clone();
 
         // act
         WATCHER.on_event(Ok(Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path)));
@@ -481,7 +576,7 @@ mod tests {
         let token2 = Arc::new(FileSignal::default());
         let _watch1 = WATCHER.watch(&dir1.path().join("1.txt"), &token1).unwrap();
         let _watch2 = WATCHER.watch(&dir2.path().join("2.txt"), &token2).unwrap();
-        let folder = lock(&WATCHER.files)[0].path.parent().unwrap().to_path_buf();
+        let folder = lock(&WATCHER.files)[0].paths[0].parent().unwrap().to_path_buf();
 
         // act
         WATCHER.on_event(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan).add_path(folder)));
@@ -526,5 +621,83 @@ mod tests {
 
         // assert
         assert_eq!(same, cfg!(any(windows, target_vendor = "apple")));
+    }
+
+    #[cfg(unix)]
+    mod links {
+        use super::*;
+        use std::os::unix::fs::symlink;
+
+        #[test]
+        fn watcher_should_signal_token_when_target_of_link_changes() {
+            // arrange
+            static WATCHER: FileWatcher = FileWatcher::new();
+            let dir1 = tempdir().expect("temp dir");
+            let dir2 = tempdir().expect("temp dir");
+            let target = dir2.path().join("target.txt");
+            let path = dir1.path().join("1.txt");
+            let token = Arc::new(FileSignal::default());
+
+            write(&target, "original").unwrap();
+            symlink(&target, &path).unwrap();
+
+            let watch = WATCHER.watch(&path, &token).unwrap();
+
+            // act
+            write(&target, "updated").unwrap();
+
+            // assert
+            assert!(wait_until(|| token.changed()));
+            drop(watch);
+            assert!(lock(&WATCHER.active).is_none());
+        }
+
+        #[test]
+        fn watcher_should_signal_token_when_link_in_middle_of_target_is_replaced() {
+            // arrange
+            static WATCHER: FileWatcher = FileWatcher::new();
+            let dir = tempdir().expect("temp dir");
+            let path = dir.path().join("app.json");
+            let token = Arc::new(FileSignal::default());
+
+            for version in ["..v1", "..v2"] {
+                create_dir(dir.path().join(version)).unwrap();
+                write(dir.path().join(version).join("app.json"), version).unwrap();
+            }
+
+            symlink("..v1", dir.path().join("..data")).unwrap();
+            symlink("..data/app.json", &path).unwrap();
+            symlink("..v2", dir.path().join("..data_tmp")).unwrap();
+
+            let _watch = WATCHER.watch(&path, &token).unwrap();
+
+            // act
+            rename(dir.path().join("..data_tmp"), dir.path().join("..data")).unwrap();
+
+            // assert
+            assert!(wait_until(|| token.changed()));
+        }
+
+        #[test]
+        fn watcher_should_support_broken_and_cyclic_links() {
+            // arrange
+            static WATCHER: FileWatcher = FileWatcher::new();
+            let dir = tempdir().expect("temp dir");
+            let broken = dir.path().join("broken");
+            let cycle = dir.path().join("cycle");
+            let token1 = Arc::new(FileSignal::default());
+            let token2 = Arc::new(FileSignal::default());
+
+            symlink("missing/1.txt", &broken).unwrap();
+            symlink("cycle", &cycle).unwrap();
+
+            // act
+            let watch1 = WATCHER.watch(&broken, &token1);
+            let watch2 = WATCHER.watch(&cycle, &token2);
+
+            // assert
+            assert!(watch1.unwrap().is_some());
+            assert!(watch2.unwrap().is_some());
+        }
     }
 }

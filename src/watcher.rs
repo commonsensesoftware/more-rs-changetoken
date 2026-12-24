@@ -25,31 +25,47 @@ struct WatchedFile {
 
 struct Active {
     watcher: RecommendedWatcher,
-    folders: HashMap<PathBuf, usize>,
+    folders: HashMap<PathBuf, Folder>,
 }
+
+struct Folder {
+    files: usize,
+    identity: Option<Identity>,
+}
+
+// the volume and index
+type Identity = (u64, u64);
 
 impl Active {
     fn watch(&mut self, folder: &Path) -> Result<()> {
-        // the folder is watched again, even if it already is, because the operating system ends a watch when the folder
-        // is deleted or replaced. this has no effect on a healthy watch, except on Windows where it discards changes
-        // which haven't been reported to the other tokens in the same folder
-        let watched = cfg!(windows)
-            && self.folders.contains_key(folder)
+        // the operating system ends a watch when the folder is deleted and follows the folder when it is renamed, so an
+        // existing watch might not be for the folder that is there now. watching the folder again is harmless, except on
+        // Windows where it discards changes that have not been reported to the other tokens in the same folder. it is
+        // only done there if necessary
+        let identity = identify(folder);
+        let watched = identity.is_some()
+            && self.folders.get(folder).is_some_and(|f| f.identity == identity)
             && self.watcher.watched_paths()?.iter().any(|w| w.path == folder);
 
         if !watched {
             self.watcher.watch(folder, NonRecursive)?;
         }
 
-        *self.folders.entry(folder.to_path_buf()).or_default() += 1;
+        let entry = self
+            .folders
+            .entry(folder.to_path_buf())
+            .or_insert(Folder { files: 0, identity });
+
+        entry.files += 1;
+        entry.identity = identity;
         Ok(())
     }
 
     fn unwatch(&mut self, folder: &Path) {
-        if let Some(count) = self.folders.get_mut(folder) {
-            *count -= 1;
+        if let Some(entry) = self.folders.get_mut(folder) {
+            entry.files -= 1;
 
-            if *count == 0 {
+            if entry.files == 0 {
                 self.folders.remove(folder);
 
                 // this only fails if the folder no longer exists, in which case, there is nothing left to stop
@@ -243,6 +259,19 @@ fn resolve(path: &Path) -> Option<(PathBuf, PathBuf)> {
     Some((folder, path))
 }
 
+#[cfg(windows)]
+fn identify(folder: &Path) -> Option<Identity> {
+    let handle = winapi_util::Handle::from_path_any(folder).ok()?;
+    let info = winapi_util::file::information(&handle).ok()?;
+
+    Some((info.volume_serial_number(), info.file_index()))
+}
+
+#[cfg(not(windows))]
+fn identify(_folder: &Path) -> Option<Identity> {
+    None
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -255,7 +284,7 @@ mod tests {
         event::{Flag, ModifyKind},
     };
     use std::{
-        fs::{create_dir, remove_dir_all, write},
+        fs::{create_dir, remove_dir_all, rename, write},
         thread::sleep,
         time::{Duration, Instant},
     };
@@ -432,5 +461,29 @@ mod tests {
         // assert
         assert!(token1.changed());
         assert!(!token2.changed());
+    }
+
+    #[test]
+    fn watcher_should_signal_token_after_folder_is_replaced() {
+        // arrange
+        static WATCHER: FileWatcher = FileWatcher::new();
+        let dir = tempdir().expect("temp dir");
+        let folder = dir.path().join("sub");
+        let path = folder.join("1.txt");
+        create_dir(&folder).unwrap();
+        let old = Arc::new(FileSignal::default());
+        let new = Arc::new(FileSignal::default());
+        let _old = WATCHER.watch(&path, &old).unwrap();
+
+        rename(&folder, dir.path().join("sub.old")).unwrap();
+        create_dir(&folder).unwrap();
+
+        let _new = WATCHER.watch(&path, &new).unwrap();
+
+        // act
+        write(&path, "updated").unwrap();
+
+        // assert
+        assert!(wait_until(|| new.changed()));
     }
 }

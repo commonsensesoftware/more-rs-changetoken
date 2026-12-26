@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches-ignore:
+      - 'dependabot/**'
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 8 * * 1'
+
+jobs:
+  ci:
+    name: CI
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      checks: write
+      pull-requests: write
+      security-events: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain nightly
+          source "$HOME/.cargo/env"
+
+      - name: Cargo Format
+        run: cargo fmt --all --check
+
+      # REF: https://crates.io/crates/cargo2junit
+
+      - name: Install Cargo-to-JUnit
+        run: cargo install cargo2junit
+
+      - name: Cargo Build
+        run: cargo build
+
+      - name: Cargo Clippy
+        run: cargo clippy --workspace --all-targets --features notify -- -D warnings
+
+      - name: Cargo Test
+        run: cargo test --all-features -- -Z unstable-options --format json --report-time | cargo2junit > target/debug/results.xml
+
+      # REF: https://github.com/marketplace/actions/publish-test-results
+
+      - name: Publish Test Results
+        uses: EnricoMi/publish-unit-test-result-action@v2
+        if: always()
+        with:
+          files: |
+            target/debug/*.xml
+
+  # file change tokens rely on a different implementation for each operating system
+  platform:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy
+
+      - name: Cargo Clippy
+        run: cargo +stable clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Cargo Test
+        run: cargo +stable test --all-features
+
+  # this must match rust-version in Cargo.toml
+  msrv:
+    name: Minimum Rust Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: rustup toolchain install 1.91 --profile minimal
+
+      - name: Cargo Check
+        run: cargo +1.91 check
+
+      - name: Cargo Test
+        run: cargo +1.91 test --all-features

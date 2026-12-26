@@ -1,0 +1,5 @@
+#!/bin/sh
+# .githooks/pre-commit
+set -e
+
+cargo fmt --all --check

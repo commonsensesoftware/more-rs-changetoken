@@ -1,0 +1,31 @@
+name: macOS
+
+# macOS runners are in short supply and a job fails if it cannot get one. this is separate from CI so that a shortage
+# does not hide the result of the other platforms. run this manually before a release
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy
+
+      - name: Cargo Clippy
+        run: cargo +stable clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Cargo Test
+        run: cargo +stable test --all-features

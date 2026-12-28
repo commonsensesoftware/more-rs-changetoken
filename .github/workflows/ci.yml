@@ -54,17 +54,13 @@ jobs:
           files: |
             target/debug/*.xml
 
-  # file change tokens rely on a different implementation for each operating system
-  platform:
-    name: Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  # file change tokens rely on a different implementation for each operating system. macOS is tested by macos.yml
+  windows:
+    name: Test (windows-latest)
+    runs-on: windows-latest
     timeout-minutes: 15
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
